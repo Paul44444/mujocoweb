@@ -104,3 +104,21 @@ This is a development-only, public, unauthenticated endpoint. Do not put
 secrets in the URL. The image stream can use significant bandwidth, and
 Cloudflare's delivery rules should be checked before treating this as a
 permanent hosting solution.
+
+## AI assistant (runs on Vercel, not on the GPU PC)
+
+The simulation copilot (chat, "Build scene", model picker) runs as Vercel
+functions in `api/assistant/` and is called from the site itself at
+`/api/assistant/*`, so it keeps working when the GPU backend or tunnel is down.
+
+Vercel project environment variables (Production):
+
+- `ANTHROPIC_API_KEY` (required): Claude Opus 5.5 (default), Sonnet 5.5, Haiku 5.5.
+- `OPENAI_API_KEY` (optional): adds GPT-5.4 mini to the picker, OpenAI
+  moderation of prompts and answers, and GPT as fallback when Claude is unavailable.
+- `PUBLIC_AI_DAILY_REQUEST_LIMIT` (optional, default 40).
+
+The request limits in the functions are best-effort, because serverless
+instances do not share memory. Set a monthly spend limit in the Anthropic
+Console as the hard cap. The older `/api/assistant` endpoints in the Python
+backend still exist but the site no longer calls them.
