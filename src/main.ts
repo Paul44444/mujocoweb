@@ -5,6 +5,7 @@ import {defaultHighlightStyle, syntaxHighlighting} from "@codemirror/language";
 import {EditorState} from "@codemirror/state";
 import {EditorView, keymap} from "@codemirror/view";
 import {captureEvent, initializeAnalytics} from "./analytics";
+import {initBuilder} from "./builder";
 
 initializeAnalytics();
 
@@ -678,6 +679,11 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         <button id="aiAssistantMinimizeButton" type="button" title="Minimize assistant" aria-label="Minimize assistant">—</button>
       </div>
     </header>
+    <div class="ai-mode-tabs" role="tablist" aria-label="Assistant mode">
+      <button id="aiModeChat" type="button" role="tab" aria-selected="true">Chat</button>
+      <button id="aiModeBuilder" type="button" role="tab" aria-selected="false">Environment Builder</button>
+    </div>
+    <div id="aiBuilderView" class="ai-builder-view" hidden></div>
     <div class="ai-assistant-context">
       <span aria-hidden="true">◉</span><span id="aiAssistantContext">Isaac Lab · no source file selected</span>
       <label class="ai-model-picker" title="Which AI model answers"><span class="sr-only">AI model</span><select id="aiAssistantModel"><option value="claude-opus-5-5">Claude Opus 5.5</option><option value="claude-sonnet-5-5">Claude Sonnet 5.5</option><option value="claude-haiku-5-5">Claude Haiku 5.5</option><option value="gpt-5.4-mini">GPT-5.4 mini</option></select></label>
@@ -911,6 +917,9 @@ const aiAssistantPanel = document.querySelector<HTMLElement>("#aiAssistantPanel"
 const aiAssistantContext = document.querySelector<HTMLElement>("#aiAssistantContext")!;
 const aiAssistantIncludeFile = document.querySelector<HTMLInputElement>("#aiAssistantIncludeFile")!;
 const aiAssistantModel = document.querySelector<HTMLSelectElement>("#aiAssistantModel")!;
+const aiModeChat = document.querySelector<HTMLButtonElement>("#aiModeChat")!;
+const aiModeBuilder = document.querySelector<HTMLButtonElement>("#aiModeBuilder")!;
+const aiBuilderView = document.querySelector<HTMLElement>("#aiBuilderView")!;
 const aiAssistantQuota = document.querySelector<HTMLElement>("#aiAssistantQuota")!;
 const aiAssistantMessages = document.querySelector<HTMLElement>("#aiAssistantMessages")!;
 const aiAssistantForm = document.querySelector<HTMLFormElement>("#aiAssistantForm")!;
@@ -2119,6 +2128,12 @@ function setAssistantOpen(open: boolean): void {
         updateAssistantContext();
         renderAssistantMessages();
         void loadAssistantModels();
+        if (aiAssistantPanel.classList.contains("builder-mode")) {
+            aiAssistantPanel.classList.add("maximized");
+            aiAssistantMaximizeButton.textContent = "↘";
+            aiAssistantMaximizeButton.title = "Restore assistant";
+            environmentBuilder.show();
+        }
         window.setTimeout(() => aiAssistantInput.focus(), 0);
     } else {
         aiAssistantPanel.classList.remove("maximized");
@@ -2635,6 +2650,30 @@ aiAssistantClearButton.addEventListener("click", () => {
     aiAssistantInput.focus();
 });
 aiAssistantSceneButton.addEventListener("click", () => void buildAssistantScene());
+const environmentBuilder = initBuilder({root: aiBuilderView, url: backendHttpUrl, refreshBackend: refreshPublishedBackendUrl});
+function setAssistantMode(mode: "chat" | "builder"): void {
+    const builder = mode === "builder";
+    aiAssistantPanel.classList.toggle("builder-mode", builder);
+    aiBuilderView.hidden = !builder;
+    aiModeChat.setAttribute("aria-selected", String(!builder));
+    aiModeBuilder.setAttribute("aria-selected", String(builder));
+    localStorage.setItem("mujocoweb-ai-assistant-mode", mode);
+    if (builder) {
+        // The Builder shows a lot at once: give it the large panel.
+        aiAssistantPanel.classList.add("maximized");
+        aiAssistantMaximizeButton.textContent = "↘";
+        aiAssistantMaximizeButton.title = "Restore assistant";
+        environmentBuilder.show();
+    }
+}
+aiModeChat.addEventListener("click", () => setAssistantMode("chat"));
+aiModeBuilder.addEventListener("click", () => setAssistantMode("builder"));
+if (localStorage.getItem("mujocoweb-ai-assistant-mode") === "builder") {
+    aiAssistantPanel.classList.add("builder-mode");
+    aiBuilderView.hidden = false;
+    aiModeChat.setAttribute("aria-selected", "false");
+    aiModeBuilder.setAttribute("aria-selected", "true");
+}
 function updateFileSharingNote(): void {
     aiAssistantQuota.textContent = aiAssistantIncludeFile.checked
         ? `the open file will be shared with ${aiAssistantModel.value.startsWith("claude") ? "Anthropic" : "OpenAI"}`
