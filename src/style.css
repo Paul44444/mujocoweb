@@ -254,6 +254,32 @@ h1 {
     accent-color: #84cc16;
 }
 
+.ai-model-picker {
+    flex-shrink: 0;
+    margin-left: auto;
+}
+
+.ai-model-picker + .ai-file-context-toggle {
+    margin-left: 6px;
+}
+
+.ai-model-picker select {
+    max-width: 150px;
+    padding: 2px 4px;
+    border: 1px solid #3f3f46;
+    border-radius: 5px;
+    background: #18181b;
+    color: #e4e4e7;
+    font-family: Inter, system-ui, sans-serif;
+    font-size: 0.68rem;
+    cursor: pointer;
+}
+
+.ai-model-picker select:focus-visible {
+    outline: 2px solid #84cc16;
+    outline-offset: 1px;
+}
+
 .ai-assistant-context span:first-child {
     color: #84cc16;
 }

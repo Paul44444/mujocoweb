@@ -680,7 +680,8 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
     </header>
     <div class="ai-assistant-context">
       <span aria-hidden="true">◉</span><span id="aiAssistantContext">Isaac Lab · no source file selected</span>
-      <label class="ai-file-context-toggle" title="When enabled, the current file is sent to OpenAI with your next message"><input id="aiAssistantIncludeFile" type="checkbox" /> Share current file</label>
+      <label class="ai-model-picker" title="Which AI model answers"><span class="sr-only">AI model</span><select id="aiAssistantModel"><option value="claude-opus-5-5">Claude Opus 5.5</option><option value="claude-sonnet-5-5">Claude Sonnet 5.5</option><option value="claude-haiku-5-5">Claude Haiku 5.5</option><option value="gpt-5.4-mini">GPT-5.4 mini</option></select></label>
+      <label class="ai-file-context-toggle" title="When enabled, the current file is sent to the selected AI provider with your next message"><input id="aiAssistantIncludeFile" type="checkbox" /> Share current file</label>
     </div>
     <div id="aiAssistantMessages" class="ai-assistant-messages" aria-live="polite"></div>
     <form id="aiAssistantForm" class="ai-assistant-form">
@@ -909,6 +910,7 @@ const aiAssistantLauncher = document.querySelector<HTMLButtonElement>("#aiAssist
 const aiAssistantPanel = document.querySelector<HTMLElement>("#aiAssistantPanel")!;
 const aiAssistantContext = document.querySelector<HTMLElement>("#aiAssistantContext")!;
 const aiAssistantIncludeFile = document.querySelector<HTMLInputElement>("#aiAssistantIncludeFile")!;
+const aiAssistantModel = document.querySelector<HTMLSelectElement>("#aiAssistantModel")!;
 const aiAssistantQuota = document.querySelector<HTMLElement>("#aiAssistantQuota")!;
 const aiAssistantMessages = document.querySelector<HTMLElement>("#aiAssistantMessages")!;
 const aiAssistantForm = document.querySelector<HTMLFormElement>("#aiAssistantForm")!;
@@ -1985,8 +1987,13 @@ type EditorDocument = {id: string; name: string; description: string; content: s
 type EditorLocation = {fileId: string; position: number};
 let editorFileId = "";
 let editorView: EditorView | null = null;
-type AssistantMessage = {role: "user" | "assistant"; content: string};
+type AssistantMessage = {role: "user" | "assistant"; content: string; model?: string};
+type AssistantModelInfo = {id: string; label: string; hint: string; provider: string; available: boolean};
 const ASSISTANT_STORAGE_KEY = "mujocoweb-ai-assistant-history";
+const ASSISTANT_MODEL_STORAGE_KEY = "mujocoweb-ai-assistant-model";
+const assistantModelLabels = new Map<string, string>(
+    Array.from(aiAssistantModel.options, (option) => [option.value, option.textContent || option.value] as [string, string]),
+);
 let assistantMessages: AssistantMessage[] = [];
 let assistantRequestPending = false;
 let pendingSceneProposal: SceneProposal | null = null;
@@ -2002,6 +2009,34 @@ try {
     }
 } catch {
     localStorage.removeItem(ASSISTANT_STORAGE_KEY);
+}
+
+const storedAssistantModel = localStorage.getItem(ASSISTANT_MODEL_STORAGE_KEY);
+if (storedAssistantModel && assistantModelLabels.has(storedAssistantModel)) aiAssistantModel.value = storedAssistantModel;
+let assistantModelsLoaded = false;
+
+/** Ask the backend which models it offers and whether Claude is configured there. */
+async function loadAssistantModels(): Promise<void> {
+    if (assistantModelsLoaded) return;
+    try {
+        await refreshPublishedBackendUrl();
+        const response = await fetch(backendHttpUrl("/api/assistant/models"));
+        if (!response.ok) return;
+        const result = await response.json() as {default: string; models: AssistantModelInfo[]};
+        if (!Array.isArray(result.models) || !result.models.length) return;
+        const keep = localStorage.getItem(ASSISTANT_MODEL_STORAGE_KEY);
+        aiAssistantModel.replaceChildren(...result.models.map((model) => {
+            assistantModelLabels.set(model.id, model.label);
+            const option = document.createElement("option");
+            option.value = model.id;
+            option.textContent = model.available ? model.label : `${model.label} (unavailable)`;
+            option.title = model.hint;
+            return option;
+        }));
+        const ids = result.models.map((model) => model.id);
+        aiAssistantModel.value = keep && ids.includes(keep) ? keep : ids.includes(result.default) ? result.default : ids[0];
+        assistantModelsLoaded = true;
+    } catch { /* Keep the built-in list; the backend checks the choice anyway. */ }
 }
 
 function assistantFileLabel(): string {
@@ -2024,7 +2059,9 @@ function renderAssistantMessages(): void {
         const article = document.createElement("article");
         article.className = `ai-message ${message.role}`;
         const label = document.createElement("strong");
-        label.textContent = message.role === "user" ? "You" : "AI";
+        label.textContent = message.role === "user"
+            ? "You"
+            : message.model ? `AI · ${assistantModelLabels.get(message.model) ?? message.model}` : "AI";
         const body = document.createElement("pre");
         body.textContent = message.content;
         article.append(label, body);
@@ -2075,6 +2112,7 @@ function setAssistantOpen(open: boolean): void {
     if (open) {
         updateAssistantContext();
         renderAssistantMessages();
+        void loadAssistantModels();
         window.setTimeout(() => aiAssistantInput.focus(), 0);
     } else {
         aiAssistantPanel.classList.remove("maximized");
@@ -2109,7 +2147,8 @@ async function sendAssistantMessage(): Promise<void> {
                 engine: selectedSimulationEngine,
                 file_id: aiAssistantIncludeFile.checked ? editorFileId || null : null,
                 file_content: aiAssistantIncludeFile.checked ? editorView?.state.doc.toString().slice(0, 20_000) || null : null,
-                history,
+                history: history.map(({role, content}) => ({role, content})),
+                model: aiAssistantModel.value,
             }),
         });
         if (!response.ok) {
@@ -2120,8 +2159,8 @@ async function sendAssistantMessage(): Promise<void> {
             } catch { /* Keep the status message. */ }
             throw new Error(message);
         }
-        const result = await response.json() as {reply: string; quota?: {day_remaining: number; month_remaining: number}};
-        assistantMessages.push({role: "assistant", content: result.reply});
+        const result = await response.json() as {reply: string; model?: string; note?: string | null; quota?: {day_remaining: number; month_remaining: number}};
+        assistantMessages.push({role: "assistant", content: result.note ? `${result.note}\n\n${result.reply}` : result.reply, model: result.model});
         if (result.quota) {
             aiAssistantQuota.textContent = `${result.quota.day_remaining} public requests left today · ${result.quota.month_remaining} this month`;
         }
@@ -2185,7 +2224,7 @@ async function buildAssistantScene(): Promise<void> {
         const response = await fetch(backendHttpUrl("/api/assistant/scene"), {
             method: "POST",
             headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({prompt, engine: selectedSimulationEngine, current_assets: sceneAssets}),
+            body: JSON.stringify({prompt, engine: selectedSimulationEngine, current_assets: sceneAssets, model: aiAssistantModel.value}),
         });
         if (!response.ok) {
             let message = `Scene builder request failed (${response.status}).`;
@@ -2195,11 +2234,12 @@ async function buildAssistantScene(): Promise<void> {
             } catch { /* Keep the status message. */ }
             throw new Error(message);
         }
-        const result = await response.json() as {scene: SceneProposal; quota?: {day_remaining: number; month_remaining: number}};
+        const result = await response.json() as {scene: SceneProposal; model?: string; note?: string | null; quota?: {day_remaining: number; month_remaining: number}};
         pendingSceneProposal = result.scene;
         assistantMessages.push({
             role: "assistant",
-            content: `Scene proposal ready: ${result.scene.summary}`,
+            content: `${result.note ? `${result.note}\n\n` : ""}Scene proposal ready: ${result.scene.summary}`,
+            model: result.model,
         });
         if (result.quota) {
             aiAssistantQuota.textContent = `${result.quota.day_remaining} public requests left today · ${result.quota.month_remaining} this month`;
@@ -2591,10 +2631,15 @@ aiAssistantClearButton.addEventListener("click", () => {
     aiAssistantInput.focus();
 });
 aiAssistantSceneButton.addEventListener("click", () => void buildAssistantScene());
-aiAssistantIncludeFile.addEventListener("change", () => {
+function updateFileSharingNote(): void {
     aiAssistantQuota.textContent = aiAssistantIncludeFile.checked
-        ? "the open file will be shared with OpenAI"
+        ? `the open file will be shared with ${aiAssistantModel.value.startsWith("claude") ? "Anthropic" : "OpenAI"}`
         : "file sharing is off";
+}
+aiAssistantIncludeFile.addEventListener("change", updateFileSharingNote);
+aiAssistantModel.addEventListener("change", () => {
+    localStorage.setItem(ASSISTANT_MODEL_STORAGE_KEY, aiAssistantModel.value);
+    updateFileSharingNote();
 });
 aiAssistantForm.addEventListener("submit", (event) => {
     event.preventDefault();
