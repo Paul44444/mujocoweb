@@ -1988,6 +1988,12 @@ type EditorLocation = {fileId: string; position: number};
 let editorFileId = "";
 let editorView: EditorView | null = null;
 type AssistantMessage = {role: "user" | "assistant"; content: string; model?: string};
+type AssistantQuota = {day_remaining: number; month_remaining?: number};
+function assistantQuotaText(quota: AssistantQuota): string {
+    return quota.month_remaining === undefined
+        ? `${quota.day_remaining} public requests left today`
+        : `${quota.day_remaining} public requests left today · ${quota.month_remaining} this month`;
+}
 type AssistantModelInfo = {id: string; label: string; hint: string; provider: string; available: boolean};
 const ASSISTANT_STORAGE_KEY = "mujocoweb-ai-assistant-history";
 const ASSISTANT_MODEL_STORAGE_KEY = "mujocoweb-ai-assistant-model";
@@ -2019,8 +2025,8 @@ let assistantModelsLoaded = false;
 async function loadAssistantModels(): Promise<void> {
     if (assistantModelsLoaded) return;
     try {
-        await refreshPublishedBackendUrl();
-        const response = await fetch(backendHttpUrl("/api/assistant/models"));
+        // The assistant runs as Vercel functions on this site, independent of the GPU backend.
+        const response = await fetch("/api/assistant/models");
         if (!response.ok) return;
         const result = await response.json() as {default: string; models: AssistantModelInfo[]};
         if (!Array.isArray(result.models) || !result.models.length) return;
@@ -2138,8 +2144,7 @@ async function sendAssistantMessage(): Promise<void> {
     aiAssistantMessages.append(thinking);
     aiAssistantMessages.scrollTop = aiAssistantMessages.scrollHeight;
     try {
-        await refreshPublishedBackendUrl();
-        const response = await fetch(backendHttpUrl("/api/assistant/chat"), {
+        const response = await fetch("/api/assistant/chat", {
             method: "POST",
             headers: {"Content-Type": "application/json"},
             body: JSON.stringify({
@@ -2159,10 +2164,10 @@ async function sendAssistantMessage(): Promise<void> {
             } catch { /* Keep the status message. */ }
             throw new Error(message);
         }
-        const result = await response.json() as {reply: string; model?: string; note?: string | null; quota?: {day_remaining: number; month_remaining: number}};
+        const result = await response.json() as {reply: string; model?: string; note?: string | null; quota?: AssistantQuota};
         assistantMessages.push({role: "assistant", content: result.note ? `${result.note}\n\n${result.reply}` : result.reply, model: result.model});
         if (result.quota) {
-            aiAssistantQuota.textContent = `${result.quota.day_remaining} public requests left today · ${result.quota.month_remaining} this month`;
+            aiAssistantQuota.textContent = assistantQuotaText(result.quota);
         }
     } catch (error) {
         assistantMessages.push({
@@ -2220,8 +2225,7 @@ async function buildAssistantScene(): Promise<void> {
     aiAssistantMessages.append(thinking);
     aiAssistantMessages.scrollTop = aiAssistantMessages.scrollHeight;
     try {
-        await refreshPublishedBackendUrl();
-        const response = await fetch(backendHttpUrl("/api/assistant/scene"), {
+        const response = await fetch("/api/assistant/scene", {
             method: "POST",
             headers: {"Content-Type": "application/json"},
             body: JSON.stringify({prompt, engine: selectedSimulationEngine, current_assets: sceneAssets, model: aiAssistantModel.value}),
@@ -2234,7 +2238,7 @@ async function buildAssistantScene(): Promise<void> {
             } catch { /* Keep the status message. */ }
             throw new Error(message);
         }
-        const result = await response.json() as {scene: SceneProposal; model?: string; note?: string | null; quota?: {day_remaining: number; month_remaining: number}};
+        const result = await response.json() as {scene: SceneProposal; model?: string; note?: string | null; quota?: AssistantQuota};
         pendingSceneProposal = result.scene;
         assistantMessages.push({
             role: "assistant",
@@ -2242,7 +2246,7 @@ async function buildAssistantScene(): Promise<void> {
             model: result.model,
         });
         if (result.quota) {
-            aiAssistantQuota.textContent = `${result.quota.day_remaining} public requests left today · ${result.quota.month_remaining} this month`;
+            aiAssistantQuota.textContent = assistantQuotaText(result.quota);
         }
     } catch (error) {
         assistantMessages.push({
