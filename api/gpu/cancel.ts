@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { HttpError, agent, findJob, isOwner, mayControl, publicJob, readJobs, send, terminatePod, writeJobs } from "../_gpu.js";
+import { FINAL_PHASES, HttpError, agent, findJob, isOwner, mayControl, publicJob, readJobs, send, terminatePod, writeJobs } from "../_gpu.js";
 
 // mode "stop": end the training, keep the pod a few minutes for its results.
 // mode "terminate": free the GPU immediately (results that were not downloaded are lost).
@@ -15,7 +15,7 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
         if (mode === "terminate" || !response?.ok) {
             await terminatePod(job.id);
             job.endedAt = Date.now();
-            job.phase = "cancelled";
+            if (!FINAL_PHASES.has(job.phase)) job.phase = "cancelled";
         } else {
             job.note = "Stopped on request; the GPU is released a few minutes later.";
         }
