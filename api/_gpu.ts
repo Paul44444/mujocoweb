@@ -117,7 +117,7 @@ export async function terminatePod(podId: string): Promise<void> {
     await runpod(`mutation { podTerminate(input:{podId:${JSON.stringify(podId)}}) }`);
 }
 
-async function createPod(gpuId: string, name: string, env: Record<string, string>, stopAt: Date) {
+async function createPod(gpuId: string, cloud: "COMMUNITY" | "SECURE", name: string, env: Record<string, string>, stopAt: Date) {
     const key = process.env.RUNPOD_API_KEY;
     if (!key) throw new HttpError(503, "Cloud GPUs are not configured (no RunPod key).");
     // The Isaac Lab image has its own ENTRYPOINT (the streaming app), so it is replaced.
@@ -130,7 +130,7 @@ async function createPod(gpuId: string, name: string, env: Record<string, string
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
         body: JSON.stringify({
-            name, image: IMAGE, cloud: "COMMUNITY",
+            name, image: IMAGE, cloud,
             gpu: { id: gpuId, count: 1, minRamPerGpu: 16, minVcpuCountPerGpu: 4 },
             disk: 60, ports: ["8000/http"], entrypoint: ["bash", "-c"], cmd: [boot],
             env: { ...env, JOB_CODE_REPO: CODE_REPO, JOB_CODE_REF: CODE_REF },
@@ -352,8 +352,9 @@ export async function createJob(req: VercelRequest): Promise<Job> {
     const spending = monthSpending(jobs);
     const reserveHours = (maxMinutes + LIMITS.setupMinutes) / 60 + LIMITS.lingerSeconds / 3600;
     const podName = `${POD_PREFIX}${crypto.randomBytes(6).toString("hex")}`;
-    for (const offer of candidates.slice(0, 4)) {
-        const reserve = (offer.price ?? LIMITS.maxPricePerHour) * reserveHours;
+    const attempts = ["COMMUNITY", "SECURE"].flatMap((cloud) => candidates.map((offer) => ({ offer, cloud: cloud as "COMMUNITY" | "SECURE" })));
+    for (const { offer, cloud } of attempts) {
+        const reserve = LIMITS.maxPricePerHour * reserveHours;
         if (spending.total + reserve > LIMITS.monthlyBudget) {
             throw new HttpError(402, `The monthly budget of ${LIMITS.monthlyBudget} $ would be exceeded (used ${spending.total.toFixed(2)} $).`);
         }
@@ -362,7 +363,7 @@ export async function createJob(req: VercelRequest): Promise<Job> {
         }
         try {
             const createdAt = Date.now();
-            const pod = await createPod(offer.id, podName, {
+            const pod = await createPod(offer.id, cloud, podName, {
                 JOB_TOKEN: jobToken(podName),
                 JOB_NAME: name,
                 JOB_TASK: task.id,
