@@ -170,6 +170,7 @@ export function initCloud(button: HTMLButtonElement): void {
     let overview: Overview | null = null;
     let selected: string | null = null;
     let live: Live | null = null;
+    let saved: { name: string; size: number }[] = [];
     let overviewTimer: number | null = null;
     let detailTimer: number | null = null;
     let busy = false;
@@ -368,14 +369,18 @@ export function initCloud(button: HTMLButtonElement): void {
         if (note) detail.append(el("p", "generator-message error", note));
         if (live && FINAL.has(live.phase) && live.finished_at) {
             const release = (live.finished_at + live.linger_seconds - live.now) * 1000;
-            detail.append(el("p", "generator-message", `Training ended. The GPU is released in about ${duration(release)} — download checkpoints before then.`));
+            detail.append(el("p", "generator-message", `Training ended. The GPU is released in about ${duration(release)}. Saved checkpoints stay available afterwards.`));
         }
-        if (live?.checkpoints.length) {
+        const savedNames = new Set(saved.map((item) => item.name));
+        const allNames = [...new Set([...saved.map((item) => item.name), ...(live?.checkpoints ?? [])])]
+            .sort((a, b) => Number(a.match(/\d+/)?.[0]) - Number(b.match(/\d+/)?.[0]));
+        if (allNames.length) {
             const files = el("div", "training-checkpoints");
-            files.append(el("strong", "", "Checkpoints on the pod"));
+            files.append(el("strong", "", "Checkpoints"));
             const links = el("span", "cloud-checkpoints");
-            for (const name of live.checkpoints) {
-                const link = el("a", "", name);
+            for (const name of allNames) {
+                const link = el("a", "", savedNames.has(name) ? `${name} ✓ saved` : `${name} (pod only)`);
+                link.title = savedNames.has(name) ? "Stored on the website; available after the GPU is freed" : "Only on the pod so far; uploaded within ~15 s";
                 link.href = `/api/gpu/checkpoint?id=${encodeURIComponent(job.id)}&name=${encodeURIComponent(name)}`;
                 link.download = name;
                 links.append(link);
@@ -418,8 +423,9 @@ export function initCloud(button: HTMLButtonElement): void {
     async function refreshDetail(): Promise<void> {
         if (!selected) return;
         try {
-            const result = await api<{ job: Job; live: Live | null }>(`job?id=${encodeURIComponent(selected)}`);
+            const result = await api<{ job: Job; live: Live | null; saved?: { name: string; size: number }[] }>(`job?id=${encodeURIComponent(selected)}`);
             live = result.live;
+            saved = result.saved ?? [];
             if (overview) overview.jobs = overview.jobs.map((job) => job.id === result.job.id ? result.job : job);
             if (overview) renderJobs(overview);
             renderDetail();
@@ -436,6 +442,7 @@ export function initCloud(button: HTMLButtonElement): void {
     function select(id: string): void {
         selected = id;
         live = null;
+        saved = [];
         if (detailTimer !== null) window.clearInterval(detailTimer);
         detailTimer = window.setInterval(() => void refreshDetail(), 5000);
         if (overview) renderJobs(overview);

@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { FINAL_PHASES, LIMITS, agent, findJob, isOwner, publicJob, readJobs, send, terminatePod, writeJobs } from "../_gpu.js";
+import { FINAL_PHASES, LIMITS, agent, findJob, isOwner, publicJob, readJobs, savedCheckpoints, send, terminatePod, writeJobs } from "../_gpu.js";
 
 type AgentStatus = {
     phase: string; finished_at: number | null; reason: string | null; terminate_error: string | null;
@@ -36,6 +36,7 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
                 if (`${job.phase}:${job.iteration}` !== before || job.endedAt) await writeJobs(jobs);
             }
         }
-        return { job: publicJob(job, isOwner(req), req), live };
+        const saved = await savedCheckpoints(job.id);
+        return { job: publicJob(job, isOwner(req), req), live, saved };
     });
 }

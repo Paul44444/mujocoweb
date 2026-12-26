@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { get, put } from "@vercel/blob";
+import { get, list, put } from "@vercel/blob";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 // Cloud GPU jobs: rent a small RunPod GPU, run the same Isaac Lab trainer the
@@ -208,6 +208,32 @@ export function jobToken(podName: string): string {
     return sign(`job:${podName}`);
 }
 
+export function validJobToken(podName: string, supplied: string): boolean {
+    const expected = Buffer.from(jobToken(podName));
+    const given = Buffer.from(supplied);
+    return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+}
+
+// ---------------------------------------------------------------------------
+// Saved checkpoints: the pod uploads them, they outlive the pod.
+
+export const PUBLIC_URL = process.env.GPU_PUBLIC_URL ?? "https://mujocoweb.vercel.app";
+export const MAX_SAVED_PER_JOB = 40;
+export const CHECKPOINT_NAME = /^model_\d+\.pt$/;
+
+export function checkpointPath(jobId: string, name: string): string {
+    return `gpu/checkpoints/${jobId}/${name}`;
+}
+
+export async function savedCheckpoints(jobId: string): Promise<{ name: string; size: number }[]> {
+    const result = await list({ prefix: `gpu/checkpoints/${jobId}/`, limit: 100 }).catch(() => null);
+    if (!result) return [];
+    return result.blobs
+        .map((blob) => ({ name: blob.pathname.split("/").pop() ?? "", size: blob.size }))
+        .filter((item) => CHECKPOINT_NAME.test(item.name))
+        .sort((a, b) => Number(a.name.match(/\d+/)?.[0]) - Number(b.name.match(/\d+/)?.[0]));
+}
+
 // ---------------------------------------------------------------------------
 // Job list (one private blob)
 
@@ -372,6 +398,7 @@ export async function createJob(req: VercelRequest): Promise<Job> {
                 JOB_SEED: String(Math.floor(Math.random() * 1e6)),
                 JOB_MAX_SECONDS: String(maxMinutes * 60),
                 JOB_LINGER_SECONDS: String(LIMITS.lingerSeconds),
+                JOB_UPLOAD_URL: `${PUBLIC_URL}/api/gpu/upload?pod=${podName}`,
                 ACCEPT_EULA: "Y",
                 PRIVACY_CONSENT: "Y",
                 NVIDIA_DRIVER_CAPABILITIES: "all",
