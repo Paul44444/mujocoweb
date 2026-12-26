@@ -2,7 +2,7 @@
 // their progress, stop them and keep an eye on the spending. Everything talks
 // to the Vercel functions under /api/gpu, so it works without the home PC.
 
-type Gpu = { id: string; label: string; vram: number; price: number | null; stock: string | null; allowed: boolean };
+type Gpu = { id: string; label: string; vram: number; price: number | null; stock: string | null; allowed: boolean; clouds: { cloud: string; price: number; stock: string }[] };
 type Task = { id: string; label: string; detail: string };
 type Job = {
     id: string; name: string; task: string; iterations: number; numEnvs: number; maxMinutes: number;
@@ -12,7 +12,7 @@ type Job = {
 };
 type Overview = {
     role: "owner" | "visitor";
-    limits: { maxMinutes: number; maxConcurrent: number; maxIterations: number; envs: number[]; monthlyBudget: number; visitorBudget: number; setupMinutes: number; perDay?: number };
+    limits: { autoMaxPrice?: number; maxPrice?: number; maxMinutes: number; maxConcurrent: number; maxIterations: number; envs: number[]; monthlyBudget: number; visitorBudget: number; setupMinutes: number; perDay?: number };
     tasks: Task[]; gpus: Gpu[];
     budget: { spent: number; visitors: number; remaining: number };
     account: { balance?: number; spendPerHour: number };
@@ -178,7 +178,10 @@ export function initCloud(button: HTMLButtonElement): void {
     function selectedGpuPrice(): number | null {
         if (!overview) return null;
         const allowed = overview.gpus.filter((gpu) => gpu.allowed);
-        const chosen = gpuSelect.value === "auto" ? allowed[0] : allowed.find((gpu) => gpu.id === gpuSelect.value);
+        const autoMax = overview.limits.autoMaxPrice ?? 0.35;
+        const chosen = gpuSelect.value === "auto"
+            ? allowed.filter((gpu) => (gpu.price ?? 99) <= autoMax).sort((a, b) => (a.price ?? 99) - (b.price ?? 99))[0]
+            : allowed.find((gpu) => gpu.id === gpuSelect.value);
         return chosen?.price ?? null;
     }
 
@@ -187,7 +190,7 @@ export function initCloud(button: HTMLButtonElement): void {
         const minutes = Number(minutesInput.value) || 0;
         const setup = overview?.limits.setupMinutes ?? 25;
         costHint.textContent = price === null
-            ? "No suitable GPU is offered right now."
+            ? (gpuSelect.value === "auto" ? "No small card is free right now — pick a free card from the list (owner) or try again soon." : "This card is not free right now.")
             : `≈ ${price.toFixed(2)} $/h · at most ≈ ${dollars(price * (minutes + setup + 3) / 60)} for this job (incl. up to ${setup} min setup)`;
     }
 
@@ -200,17 +203,31 @@ export function initCloud(button: HTMLButtonElement): void {
         }));
         if (keepTask) taskSelect.value = keepTask;
         const keepGpu = gpuSelect.value || "auto";
-        const options = [el("option", "", "Cheapest free card (automatic)")];
-        options[0].value = "auto";
+        const autoMax = data.limits.autoMaxPrice ?? 0.35;
+        const freeSmall = data.gpus.filter((gpu) => gpu.allowed && (gpu.price ?? 99) <= autoMax).length;
+        const options: HTMLElement[] = [];
+        const auto = el("option", "", `Cheapest free small card (automatic · ${freeSmall} type${freeSmall === 1 ? "" : "s"} free now)`);
+        auto.value = "auto";
+        options.push(auto);
+        const stockWord: Record<string, string> = { LOW: "few free", MEDIUM: "free", HIGH: "many free" };
+        const free = el("optgroup") as HTMLOptGroupElement;
+        free.label = data.role === "owner" ? "Free now" : "Free now (sign in as owner to choose)";
+        const busy = el("optgroup") as HTMLOptGroupElement;
+        busy.label = "Not free right now";
+        const expensive = el("optgroup") as HTMLOptGroupElement;
+        expensive.label = "Free, but above your price limit";
         for (const gpu of data.gpus) {
-            const stock = gpu.stock ? ` · stock ${gpu.stock.toLowerCase()}` : "";
-            const option = el("option", "", `${gpu.label} · ${gpu.vram} GB · ${gpu.price === null ? "not offered" : `${gpu.price.toFixed(2)} $/h`}${stock}`);
+            const cloudNote = gpu.clouds.length ? ` · ${gpu.clouds.map((c) => c.cloud === "SECURE" ? "data center" : "community").join(" + ")}` : "";
+            const priceText = gpu.price === null ? "—" : `${gpu.price.toFixed(2)} $/h`;
+            const option = el("option", "", `${gpu.label} · ${gpu.vram} GB · ${priceText}${gpu.price !== null ? ` · ${stockWord[gpu.stock ?? ""] ?? ""}${cloudNote}` : ""}`);
             option.value = gpu.id;
             option.disabled = !gpu.allowed || data.role !== "owner";
-            options.push(option);
+            (gpu.allowed ? free : gpu.price === null ? busy : expensive).append(option);
         }
+        for (const group of [free, expensive, busy]) if (group.children.length) options.push(group);
         gpuSelect.replaceChildren(...options);
-        gpuSelect.value = options.some((option) => option.value === keepGpu && !option.disabled) ? keepGpu : "auto";
+        const selectable = [...gpuSelect.querySelectorAll("option")].some((option) => option.value === keepGpu && !option.disabled);
+        gpuSelect.value = selectable ? keepGpu : "auto";
         const keepEnvs = envSelect.value || "16";
         envSelect.replaceChildren(...data.limits.envs.map((count) => {
             const option = el("option", "", String(count));

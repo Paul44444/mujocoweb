@@ -33,7 +33,9 @@ export function send(res: VercelResponse, work: () => Promise<unknown>): Promise
 export const LIMITS = {
     monthlyBudget: Number(process.env.GPU_MONTHLY_BUDGET ?? 10),
     visitorBudget: Number(process.env.GPU_VISITOR_BUDGET ?? 5),
+    // Visitors only get small cards; the signed-in owner may also take bigger ones when the small ones are gone.
     maxPricePerHour: Number(process.env.GPU_MAX_PRICE_PER_HOUR ?? 0.35),
+    ownerMaxPricePerHour: Number(process.env.GPU_OWNER_MAX_PRICE_PER_HOUR ?? 1.0),
     // Pulling the Isaac Lab image and starting Isaac Sim happen before the
     // training clock starts; this much extra time is allowed and budgeted.
     setupMinutes: 25,
@@ -42,15 +44,20 @@ export const LIMITS = {
     visitor: { maxMinutes: 15, maxConcurrent: 1, maxIterations: 150, envs: [16, 32, 64, 128, 256], perDay: 3 },
 };
 
-export type GpuChoice = { id: string; label: string; vram: number };
-export const GPU_CHOICES: GpuChoice[] = [
-    { id: "NVIDIA RTX A4000", label: "RTX A4000", vram: 16 },
-    { id: "NVIDIA RTX A4500", label: "RTX A4500", vram: 20 },
-    { id: "NVIDIA RTX A5000", label: "RTX A5000", vram: 24 },
-    { id: "NVIDIA RTX 4000 Ada Generation", label: "RTX 4000 Ada", vram: 20 },
-    { id: "NVIDIA RTX 2000 Ada Generation", label: "RTX 2000 Ada", vram: 16 },
-    { id: "NVIDIA GeForce RTX 3090", label: "RTX 3090", vram: 24 },
-];
+// Isaac Sim renders with RTX (ray-tracing) cores, so data-center cards without
+// them (A100, H100, ...) cannot run it. Every other NVIDIA card with 16 GB+ is offered.
+const NO_RTX = /A100|H100|H200|H20\b|B200|B300|GB200|V100|P100|A30\b|MIG|unknown/i;
+// Host minimums for Isaac Sim; the stock shown is filtered by the same values.
+const HOST = { minRamPerGpu: 16, minVcpuCountPerGpu: 4 };
+
+export type Cloud = "COMMUNITY" | "SECURE";
+export type GpuOffer = {
+    id: string; label: string; vram: number;
+    price: number | null; // cheapest cloud that has a free card now
+    stock: string | null; // NONE · LOW · MEDIUM · HIGH (best of both clouds)
+    clouds: { cloud: Cloud; price: number; stock: string }[]; // free options, cheapest first
+    allowed: boolean; // free now and within this user's price limit
+};
 
 export const TASKS = [
     { id: "state", label: "Franka lifts a cube", detail: "Isaac Lab · RSL-RL PPO · state observations (neural policy)" },
@@ -83,22 +90,59 @@ async function runpod<T>(query: string): Promise<T> {
     return body.data;
 }
 
-type GpuType = {
-    id: string; displayName: string; memoryInGb: number;
-    communityPrice: number | null; securePrice: number | null;
-    lowestPrice: { uninterruptablePrice: number | null; stockStatus: string | null } | null;
+type CatalogGpu = {
+    id: string; name: string; manufacturer: string; memory: number;
+    price: { community: number; secure: number }; secure: boolean; community: boolean; availability?: string;
 };
 
-export async function gpuOffers() {
-    const data = await runpod<{ gpuTypes: GpuType[] }>(
-        "query { gpuTypes { id displayName memoryInGb communityPrice securePrice lowestPrice(input:{gpuCount:1}) { uninterruptablePrice stockStatus } } }");
-    return GPU_CHOICES.map((choice) => {
-        const type = data.gpuTypes.find((candidate) => candidate.id === choice.id);
-        const prices = [type?.lowestPrice?.uninterruptablePrice, type?.communityPrice, type?.securePrice]
-            .filter((value): value is number => typeof value === "number" && value > 0);
-        const price = prices.length ? Math.min(...prices) : null;
-        return { ...choice, price, stock: type?.lowestPrice?.stockStatus ?? null, allowed: price !== null && price <= LIMITS.maxPricePerHour };
-    }).sort((a, b) => (a.price ?? 99) - (b.price ?? 99));
+const STOCK_ORDER = ["NONE", "LOW", "MEDIUM", "HIGH"];
+
+async function catalog(cloud: Cloud): Promise<CatalogGpu[]> {
+    const key = process.env.RUNPOD_API_KEY;
+    if (!key) throw new HttpError(503, "Cloud GPUs are not configured (no RunPod key).");
+    const query = new URLSearchParams({
+        include: "AVAILABILITY", product: "POD", cloud, count: "1", limit: "100",
+        minRamPerGpu: String(HOST.minRamPerGpu), minVcpuCountPerGpu: String(HOST.minVcpuCountPerGpu),
+    });
+    const response = await fetch(`https://api.runpod.io/v2/catalog/gpus?${query}`, {
+        headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) throw new HttpError(502, `RunPod catalog failed (${response.status}).`);
+    return ((await response.json()) as { gpus?: CatalogGpu[] }).gpus ?? [];
+}
+
+// All cards Isaac Sim can use, with live stock per cloud. Cards with free stock come first.
+export async function gpuOffers(owner = false): Promise<GpuOffer[]> {
+    const limit = owner ? LIMITS.ownerMaxPricePerHour : LIMITS.maxPricePerHour;
+    const [community, secure] = await Promise.all([catalog("COMMUNITY"), catalog("SECURE")]);
+    const offers = new Map<string, GpuOffer>();
+    for (const [cloud, list] of [["COMMUNITY", community], ["SECURE", secure]] as const) {
+        for (const gpu of list) {
+            if (gpu.manufacturer !== "NVIDIA" || gpu.memory < 16 || NO_RTX.test(gpu.id)) continue;
+            const offer = offers.get(gpu.id) ?? { id: gpu.id, label: gpu.name, vram: gpu.memory, price: null, stock: "NONE", clouds: [], allowed: false };
+            const price = cloud === "COMMUNITY" ? gpu.price.community : gpu.price.secure;
+            const offered = cloud === "COMMUNITY" ? gpu.community : gpu.secure;
+            const stock = gpu.availability ?? "NONE";
+            if (offered && price > 0 && stock !== "NONE") offer.clouds.push({ cloud, price, stock });
+            if (STOCK_ORDER.indexOf(stock) > STOCK_ORDER.indexOf(offer.stock ?? "NONE")) offer.stock = stock;
+            offers.set(gpu.id, offer);
+        }
+    }
+    const listPrice = (id: string) => {
+        const entry = [...community, ...secure].filter((gpu) => gpu.id === id).flatMap((gpu) => [gpu.community ? gpu.price.community : 0, gpu.secure ? gpu.price.secure : 0]).filter((v) => v > 0);
+        return entry.length ? Math.min(...entry) : 99;
+    };
+    const result = [...offers.values()].map((offer) => {
+        offer.clouds.sort((a, b) => a.price - b.price);
+        offer.price = offer.clouds[0]?.price ?? null;
+        offer.allowed = offer.price !== null && offer.price <= limit;
+        return offer;
+    }).filter((offer) => (offer.price ?? listPrice(offer.id)) <= Math.max(limit, LIMITS.maxPricePerHour));
+    return result.sort((a, b) => Number(b.allowed) - Number(a.allowed) || (a.price ?? listPrice(a.id)) - (b.price ?? listPrice(b.id)));
+}
+
+export function gpuLabel(id: string): string {
+    return id.replace(/^NVIDIA (GeForce )?/, "").replace(" Generation", "");
 }
 
 export type PodInfo = { id: string; name: string; desiredStatus: string; costPerHr: number; runtime: { uptimeInSeconds: number } | null };
@@ -117,7 +161,7 @@ export async function terminatePod(podId: string): Promise<void> {
     await runpod(`mutation { podTerminate(input:{podId:${JSON.stringify(podId)}}) }`);
 }
 
-async function createPod(gpuId: string, cloud: "COMMUNITY" | "SECURE", name: string, env: Record<string, string>, stopAt: Date) {
+async function createPod(gpuId: string, cloud: Cloud, name: string, env: Record<string, string>, stopAt: Date) {
     const key = process.env.RUNPOD_API_KEY;
     if (!key) throw new HttpError(503, "Cloud GPUs are not configured (no RunPod key).");
     // The Isaac Lab image has its own ENTRYPOINT (the streaming app), so it is replaced.
@@ -131,7 +175,7 @@ async function createPod(gpuId: string, cloud: "COMMUNITY" | "SECURE", name: str
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
         body: JSON.stringify({
             name, image: IMAGE, cloud,
-            gpu: { id: gpuId, count: 1, minRamPerGpu: 16, minVcpuCountPerGpu: 4 },
+            gpu: { id: gpuId, count: 1, ...HOST },
             disk: 60, ports: ["8000/http"], entrypoint: ["bash", "-c"], cmd: [boot],
             env: { ...env, JOB_CODE_REPO: CODE_REPO, JOB_CODE_REF: CODE_REF },
             stopAt: stopAt.toISOString().replace(/\.\d+Z$/, "Z"),
@@ -143,7 +187,7 @@ async function createPod(gpuId: string, cloud: "COMMUNITY" | "SECURE", name: str
         if (/no longer any instances|not available|capacity/i.test(body.detail ?? "")) throw new HttpError(409, "supply");
         throw new HttpError(502, `RunPod: ${body.detail ?? `request failed (${response.status})`}`);
     }
-    const label = GPU_CHOICES.find((choice) => choice.id === (body.gpu?.id ?? gpuId))?.label ?? gpuId;
+    const label = gpuLabel(body.gpu?.id ?? gpuId);
     return { id: body.id, costPerHr: Number(body.cost ?? 0), gpuLabel: label };
 }
 
@@ -369,18 +413,27 @@ export async function createJob(req: VercelRequest): Promise<Job> {
         if (today.length >= LIMITS.visitor.perDay) throw new HttpError(429, `Visitors can start ${LIMITS.visitor.perDay} cloud jobs per day.`);
     }
 
-    const offers = (await gpuOffers()).filter((offer) => offer.allowed);
+    const offers = (await gpuOffers(owner)).filter((offer) => offer.allowed);
     const wanted = typeof body.gpu === "string" ? body.gpu : "auto";
-    // Visitors always get the cheapest card; "auto" tries the cards from cheapest upward.
-    const candidates = owner && wanted !== "auto" ? offers.filter((offer) => offer.id === wanted) : offers;
-    if (!candidates.length) throw new HttpError(422, "This GPU is not offered right now.");
+    // A chosen card (owner only) is tried in every cloud that has it free. "Automatic" tries the
+    // small cards from cheapest upward; bigger cards are only rented when picked explicitly.
+    const candidates = owner && wanted !== "auto"
+        ? offers.filter((offer) => offer.id === wanted)
+        : offers.filter((offer) => (offer.price ?? 99) <= LIMITS.maxPricePerHour);
+    if (!candidates.length) {
+        throw new HttpError(409, owner && wanted !== "auto"
+            ? "This card is not free right now. Pick one marked as free in the list."
+            : "No small card is free right now. Sign in as owner to pick a bigger one, or try again in a few minutes.");
+    }
 
     const spending = monthSpending(jobs);
     const reserveHours = (maxMinutes + LIMITS.setupMinutes) / 60 + LIMITS.lingerSeconds / 3600;
     const podName = `${POD_PREFIX}${crypto.randomBytes(6).toString("hex")}`;
-    const attempts = ["COMMUNITY", "SECURE"].flatMap((cloud) => candidates.map((offer) => ({ offer, cloud: cloud as "COMMUNITY" | "SECURE" })));
-    for (const { offer, cloud } of attempts) {
-        const reserve = LIMITS.maxPricePerHour * reserveHours;
+    const attempts = candidates
+        .flatMap((offer) => offer.clouds.map((option) => ({ offer, cloud: option.cloud, price: option.price })))
+        .sort((a, b) => a.price - b.price);
+    for (const { offer, cloud, price } of attempts) {
+        const reserve = price * reserveHours;
         if (spending.total + reserve > LIMITS.monthlyBudget) {
             throw new HttpError(402, `The monthly budget of ${LIMITS.monthlyBudget} $ would be exceeded (used ${spending.total.toFixed(2)} $).`);
         }
@@ -405,7 +458,7 @@ export async function createJob(req: VercelRequest): Promise<Job> {
             }, new Date(createdAt + reserveHours * 3600000));
             const job: Job = {
                 id: pod.id, podName, name, task: task.id, iterations, numEnvs, maxMinutes,
-                gpu: pod.gpuLabel, costPerHr: pod.costPerHr || (offer.price ?? LIMITS.maxPricePerHour),
+                gpu: pod.gpuLabel, costPerHr: pod.costPerHr || price,
                 role: owner ? "owner" : "visitor", client, createdAt, endedAt: null,
                 phase: "starting", iteration: 0, reward: null, note: null,
             };
@@ -421,7 +474,7 @@ export async function createJob(req: VercelRequest): Promise<Job> {
             throw error;
         }
     }
-    throw new HttpError(409, "No GPU of this kind is free right now. Try another card or again in a few minutes.");
+    throw new HttpError(409, "The free cards were taken in the meantime. Try again or pick another card.");
 }
 
 // ---------------------------------------------------------------------------
