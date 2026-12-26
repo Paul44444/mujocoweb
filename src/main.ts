@@ -6,6 +6,7 @@ import {EditorState} from "@codemirror/state";
 import {EditorView, keymap} from "@codemirror/view";
 import {captureEvent, initializeAnalytics} from "./analytics";
 import {initBuilder} from "./builder";
+import {initCloud} from "./cloud";
 
 initializeAnalytics();
 
@@ -156,6 +157,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
             </button>
             <button id="codeEditorButton" class="setup-button" type="button" aria-controls="codeEditorPane" aria-expanded="false">Code editor</button>
             <button id="trainingButton" class="setup-button" type="button" aria-controls="trainingPanel" aria-expanded="false">Training</button>
+            <button id="cloudButton" class="setup-button" type="button" aria-controls="cloudPanel" aria-expanded="false" title="Train on a rented RunPod GPU">Cloud GPU</button>
             <button id="demoModeButton" class="setup-button" type="button" aria-controls="demoPanel" aria-expanded="false">● Demo</button>
             <button id="isaacDesktopButton" class="setup-button" type="button" title="Open the current scene in Isaac Lab on the backend computer">Open in Isaac Lab</button>
             <button id="sceneEditButton" class="setup-button" type="button" hidden>Edit scene</button>
@@ -2650,6 +2652,7 @@ aiAssistantClearButton.addEventListener("click", () => {
     aiAssistantInput.focus();
 });
 aiAssistantSceneButton.addEventListener("click", () => void buildAssistantScene());
+initCloud(document.querySelector<HTMLButtonElement>("#cloudButton")!);
 const environmentBuilder = initBuilder({root: aiBuilderView, url: backendHttpUrl, refreshBackend: refreshPublishedBackendUrl});
 function setAssistantMode(mode: "chat" | "builder"): void {
     const builder = mode === "builder";

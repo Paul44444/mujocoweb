@@ -2859,3 +2859,57 @@ body.panel-open {
 .builder-loading {
     margin: auto;
 }
+
+/* Cloud GPU panel */
+.cloud-panel { width: min(860px, calc(100vw - 48px)); }
+.cloud-header-actions { display: flex; align-items: center; gap: 8px; }
+.cloud-role { padding: 3px 9px; border-radius: 999px; font-size: .72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; background: #27272a; color: #a1a1aa; }
+.cloud-role.owner { background: rgba(163, 230, 53, .16); color: #bef264; }
+.cloud-signin { display: flex; gap: 8px; margin-top: 12px; }
+.cloud-signin input { flex: 1; padding: 9px 10px; border: 1px solid #3f3f46; border-radius: 8px; background: #09090b; color: #f4f4f5; }
+.cloud-budget { margin-top: 14px; display: grid; gap: 8px; }
+.cloud-budget-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.cloud-budget-facts article, .cloud-detail .training-metrics article { padding: 9px 11px; border: 1px solid #27272a; border-radius: 9px; background: #0c0c0f; display: grid; gap: 3px; }
+.cloud-budget-facts span { color: #a1a1aa; font-size: .68rem; text-transform: uppercase; letter-spacing: .05em; }
+.cloud-budget-bar { height: 6px; border-radius: 99px; background: #27272a; overflow: hidden; }
+.cloud-budget-bar span { display: block; height: 100%; background: #a3e635; }
+.cloud-budget-bar span.warn { background: #f59e0b; }
+.cloud-form { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cloud-form .cloud-wide { grid-column: span 2; }
+.cloud-form small { color: #71717a; font-size: .68rem; letter-spacing: normal; text-transform: none; }
+.cloud-form-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
+.cloud-cost-hint { color: #a1a1aa; font-size: .8rem; }
+.cloud-section-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 0 8px; }
+.cloud-jobs { display: grid; gap: 4px; }
+.cloud-job { display: grid; grid-template-columns: minmax(140px, 2fr) 1fr 1.3fr 1.4fr .8fr .7fr auto; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid #27272a; border-radius: 9px; background: #0c0c0f; font-size: .82rem; }
+.cloud-job.selected { border-color: #65a30d; }
+.cloud-job-head { background: none; border: none; padding-top: 0; padding-bottom: 0; color: #71717a; font-size: .68rem; text-transform: uppercase; letter-spacing: .05em; }
+.cloud-job-name { all: unset; cursor: pointer; color: #f4f4f5; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-job-name:hover { text-decoration: underline; }
+.cloud-job-actions button { padding: 4px 9px; font-size: .76rem; }
+.cloud-phase { justify-self: start; padding: 2px 8px; border-radius: 999px; font-size: .72rem; background: #27272a; color: #d4d4d8; white-space: nowrap; }
+.cloud-phase.training { background: rgba(96, 165, 250, .18); color: #93c5fd; }
+.cloud-phase.booting, .cloud-phase.isaac, .cloud-phase.starting { background: rgba(245, 158, 11, .16); color: #fcd34d; }
+.cloud-phase.completed { background: rgba(163, 230, 53, .16); color: #bef264; }
+.cloud-phase.failed, .cloud-phase.time_limit { background: rgba(248, 113, 113, .16); color: #fca5a5; }
+.cloud-progress { position: relative; height: 18px; border-radius: 6px; background: #18181b; overflow: hidden; }
+.cloud-progress span { position: absolute; inset: 0 auto 0 0; background: rgba(96, 165, 250, .35); }
+.cloud-progress em { position: relative; display: block; text-align: center; font-style: normal; font-size: .72rem; line-height: 18px; color: #e4e4e7; }
+.cloud-empty { color: #71717a; font-size: .85rem; }
+.cloud-detail { margin-top: 10px; padding: 12px; border: 1px solid #3f3f46; border-radius: 12px; background: #0f0f13; }
+.cloud-steps { display: flex; gap: 6px; padding: 0; margin: 4px 0 12px; list-style: none; counter-reset: step; flex-wrap: wrap; }
+.cloud-steps li { flex: 1; min-width: 130px; padding: 6px 9px; border-radius: 8px; background: #18181b; color: #71717a; font-size: .76rem; }
+.cloud-steps li.done { color: #bef264; background: rgba(163, 230, 53, .08); }
+.cloud-steps li.current { color: #fcd34d; background: rgba(245, 158, 11, .12); }
+.cloud-chart { width: 100%; height: 160px; margin: 8px 0; }
+.cloud-chart polyline { fill: none; stroke: #a3e635; stroke-width: 2.5; }
+.cloud-chart text { fill: #71717a; font-size: 11px; }
+.cloud-checkpoints { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.cloud-checkpoints a { color: #93c5fd; }
+.cloud-log pre { max-height: 260px; overflow: auto; padding: 10px; border-radius: 8px; background: #09090b; color: #a1a1aa; font-size: .72rem; white-space: pre-wrap; }
+.cloud-log summary { cursor: pointer; color: #a1a1aa; margin-top: 8px; }
+@media (max-width: 720px) {
+    .cloud-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cloud-job { grid-template-columns: 1fr 1fr; }
+    .cloud-job-head { display: none; }
+}

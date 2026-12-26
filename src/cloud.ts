@@ -1,0 +1,529 @@
+// Cloud GPU panel: submit Isaac Lab training jobs to rented RunPod GPUs, watch
+// their progress, stop them and keep an eye on the spending. Everything talks
+// to the Vercel functions under /api/gpu, so it works without the home PC.
+
+type Gpu = { id: string; label: string; vram: number; price: number | null; stock: string | null; allowed: boolean };
+type Task = { id: string; label: string; detail: string };
+type Job = {
+    id: string; name: string; task: string; iterations: number; numEnvs: number; maxMinutes: number;
+    gpu: string; costPerHr: number; role: "owner" | "visitor"; createdAt: number; endedAt: number | null;
+    phase: string; iteration: number; reward: number | null; note: string | null; cost: number;
+    hardDeadline: number; canControl: boolean;
+};
+type Overview = {
+    role: "owner" | "visitor";
+    limits: { maxMinutes: number; maxConcurrent: number; maxIterations: number; envs: number[]; monthlyBudget: number; visitorBudget: number; setupMinutes: number; perDay?: number };
+    tasks: Task[]; gpus: Gpu[];
+    budget: { spent: number; visitors: number; remaining: number };
+    account: { balance?: number; spendPerHour: number };
+    jobs: Job[]; configured: boolean;
+};
+type Metric = { iteration: number; reward_mean: number; seconds: number; fps: number };
+type Live = {
+    phase: string; finished_at: number | null; reason: string | null; started_at: number; deadline: number; now: number;
+    iterations: number; linger_seconds: number;
+    status: { status?: string; iteration?: number; error?: string; phase?: string; bc_epoch?: number; bc_epochs?: number };
+    metrics: Metric[]; checkpoints: string[];
+    gpu: { name?: string; util?: number; memory_used_mb?: number; memory_total_mb?: number; temperature?: number };
+    log_tail: string[];
+};
+
+const TOKEN_KEY = "mujocoweb-gpu-token";
+const FINAL = new Set(["completed", "failed", "stopped", "cancelled", "time_limit", "terminated"]);
+const PHASE_LABEL: Record<string, string> = {
+    starting: "Starting", booting: "Renting GPU · downloading Isaac image", isaac: "Starting Isaac Sim",
+    training: "Training", completed: "Completed", failed: "Failed", stopped: "Stopped",
+    cancelled: "Cancelled", time_limit: "Time limit reached", terminated: "Ended",
+};
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+}
+
+const dollars = (value: number) => `${value < 0.1 ? value.toFixed(3) : value.toFixed(2)} $`;
+
+function duration(ms: number): string {
+    const seconds = Math.max(0, Math.round(ms / 1000));
+    if (seconds < 60) return `${seconds} s`;
+    const minutes = Math.round(seconds / 60);
+    return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+function token(): string {
+    return localStorage.getItem(TOKEN_KEY) ?? "";
+}
+
+async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const headers: Record<string, string> = { ...(init.body ? { "Content-Type": "application/json" } : {}) };
+    if (token()) headers.Authorization = `Bearer ${token()}`;
+    const response = await fetch(`/api/gpu/${path}`, { ...init, headers });
+    const body = await response.json().catch(() => ({})) as { detail?: string };
+    if (!response.ok) throw new Error(body.detail ?? `Request failed (${response.status}).`);
+    return body as T;
+}
+
+/** What the job is doing right now, in words, from the stored job and the agent's live report. */
+function phaseOf(job: Job, live: Live | null): string {
+    if (job.endedAt || FINAL.has(job.phase)) return job.phase;
+    if (!live) return "booting";
+    if (live.phase === "training" && !live.metrics.length && live.status.phase !== "behavior_cloning") return "isaac";
+    return live.phase;
+}
+
+function estimate(job: Job, live: Live | null): string {
+    if (job.endedAt) return "—";
+    if (!live) return `setup ≤ ${duration(job.createdAt + 25 * 60000 - Date.now())}`;
+    const recent = live.metrics.slice(-10).filter((metric) => metric.seconds > 0);
+    if (FINAL.has(live.phase)) return "finishing";
+    if (!recent.length) return "starting…";
+    const perIteration = recent.reduce((sum, metric) => sum + metric.seconds, 0) / recent.length;
+    const last = live.metrics.at(-1)?.iteration ?? 0;
+    const remaining = Math.max(0, live.iterations - last) * perIteration * 1000;
+    const untilLimit = (live.deadline - live.now) * 1000;
+    return remaining > untilLimit ? `${duration(untilLimit)} (time limit)` : duration(remaining);
+}
+
+export function initCloud(button: HTMLButtonElement): void {
+    const panel = el("aside", "training-panel cloud-panel");
+    panel.id = "cloudPanel";
+    panel.hidden = true;
+    panel.setAttribute("aria-label", "Cloud GPU training");
+    document.body.append(panel);
+
+    const header = el("div", "training-panel-header");
+    const heading = el("div");
+    const eyebrow = el("span", "panel-eyebrow", "RunPod · rented GPU");
+    heading.append(eyebrow, el("strong", "", "Cloud GPU training"));
+    const headerActions = el("div", "cloud-header-actions");
+    const roleBadge = el("span", "cloud-role");
+    const signInButton = el("button", "secondary-button", "Owner sign-in");
+    signInButton.type = "button";
+    const closeButton = el("button", "secondary-button", "Close");
+    closeButton.type = "button";
+    headerActions.append(roleBadge, signInButton, closeButton);
+    header.append(heading, headerActions);
+
+    const signInForm = el("form", "cloud-signin");
+    signInForm.hidden = true;
+    const passwordInput = el("input");
+    passwordInput.type = "password";
+    passwordInput.placeholder = "Environment Builder password";
+    passwordInput.autocomplete = "current-password";
+    const signInSubmit = el("button", "apply-button", "Sign in");
+    signInForm.append(passwordInput, signInSubmit);
+
+    const budget = el("section", "cloud-budget");
+    const intro = el("p", "training-safety",
+        "Trains on a small rented NVIDIA RTX card instead of the home PC. Each job gets its own GPU, has a hard time limit and frees the card itself when it ends. Costs are charged from the moment the card is rented, including the few minutes needed to download Isaac Lab.");
+
+    const form = el("form", "training-controls cloud-form");
+    const field = (label: string, input: HTMLElement, hint = "") => {
+        const wrapper = el("label", "", label);
+        wrapper.append(input);
+        if (hint) wrapper.append(el("small", "", hint));
+        form.append(wrapper);
+        return wrapper;
+    };
+    const taskSelect = el("select");
+    const gpuSelect = el("select");
+    const iterationsInput = el("input");
+    iterationsInput.type = "number";
+    iterationsInput.min = "1";
+    iterationsInput.value = "50";
+    const envSelect = el("select");
+    const minutesInput = el("input");
+    minutesInput.type = "number";
+    minutesInput.min = "3";
+    minutesInput.value = "10";
+    const nameInput = el("input");
+    nameInput.maxLength = 48;
+    nameInput.placeholder = "Automatic name";
+    const taskLabel = field("Task", taskSelect);
+    taskLabel.classList.add("cloud-wide");
+    const gpuLabel = field("GPU", gpuSelect);
+    gpuLabel.classList.add("cloud-wide");
+    field("Iterations", iterationsInput);
+    field("Parallel environments", envSelect);
+    field("Training time limit (min)", minutesInput);
+    field("Name", nameInput);
+    const formActions = el("div", "cloud-form-actions");
+    const startButton = el("button", "apply-button", "Start cloud training");
+    startButton.type = "submit";
+    const costHint = el("span", "cloud-cost-hint");
+    formActions.append(startButton, costHint);
+    form.append(formActions);
+
+    const message = el("p", "generator-message");
+    message.setAttribute("aria-live", "polite");
+
+    const jobsHeading = el("div", "cloud-section-title");
+    jobsHeading.append(el("strong", "", "All jobs"));
+    const jobsTable = el("div", "cloud-jobs");
+    const detail = el("section", "cloud-detail");
+    detail.hidden = true;
+
+    panel.append(header, signInForm, budget, intro, form, message, jobsHeading, jobsTable, detail);
+
+    let overview: Overview | null = null;
+    let selected: string | null = null;
+    let live: Live | null = null;
+    let overviewTimer: number | null = null;
+    let detailTimer: number | null = null;
+    let busy = false;
+
+    function selectedGpuPrice(): number | null {
+        if (!overview) return null;
+        const allowed = overview.gpus.filter((gpu) => gpu.allowed);
+        const chosen = gpuSelect.value === "auto" ? allowed[0] : allowed.find((gpu) => gpu.id === gpuSelect.value);
+        return chosen?.price ?? null;
+    }
+
+    function updateCostHint(): void {
+        const price = selectedGpuPrice();
+        const minutes = Number(minutesInput.value) || 0;
+        const setup = overview?.limits.setupMinutes ?? 25;
+        costHint.textContent = price === null
+            ? "No suitable GPU is offered right now."
+            : `≈ ${price.toFixed(2)} $/h · at most ≈ ${dollars(price * (minutes + setup + 3) / 60)} for this job (incl. up to ${setup} min setup)`;
+    }
+
+    function renderForm(data: Overview): void {
+        const keepTask = taskSelect.value;
+        taskSelect.replaceChildren(...data.tasks.map((task) => {
+            const option = el("option", "", `${task.label} — ${task.detail}`);
+            option.value = task.id;
+            return option;
+        }));
+        if (keepTask) taskSelect.value = keepTask;
+        const keepGpu = gpuSelect.value || "auto";
+        const options = [el("option", "", "Cheapest free card (automatic)")];
+        options[0].value = "auto";
+        for (const gpu of data.gpus) {
+            const stock = gpu.stock ? ` · stock ${gpu.stock.toLowerCase()}` : "";
+            const option = el("option", "", `${gpu.label} · ${gpu.vram} GB · ${gpu.price === null ? "not offered" : `${gpu.price.toFixed(2)} $/h`}${stock}`);
+            option.value = gpu.id;
+            option.disabled = !gpu.allowed || data.role !== "owner";
+            options.push(option);
+        }
+        gpuSelect.replaceChildren(...options);
+        gpuSelect.value = options.some((option) => option.value === keepGpu && !option.disabled) ? keepGpu : "auto";
+        const keepEnvs = envSelect.value || "128";
+        envSelect.replaceChildren(...data.limits.envs.map((count) => {
+            const option = el("option", "", String(count));
+            option.value = String(count);
+            return option;
+        }));
+        envSelect.value = data.limits.envs.includes(Number(keepEnvs)) ? keepEnvs : String(data.limits.envs[0]);
+        iterationsInput.max = String(data.limits.maxIterations);
+        minutesInput.max = String(data.limits.maxMinutes);
+        if (Number(minutesInput.value) > data.limits.maxMinutes) minutesInput.value = String(data.limits.maxMinutes);
+        if (Number(iterationsInput.value) > data.limits.maxIterations) iterationsInput.value = String(data.limits.maxIterations);
+        gpuLabel.querySelector("small")?.remove();
+        if (data.role !== "owner") gpuLabel.append(el("small", "", "Visitors always get the cheapest free card."));
+        updateCostHint();
+    }
+
+    function renderBudget(data: Overview): void {
+        budget.replaceChildren();
+        const share = Math.min(1, data.budget.spent / data.limits.monthlyBudget);
+        const bar = el("div", "cloud-budget-bar");
+        const fill = el("span");
+        fill.style.width = `${(share * 100).toFixed(1)}%`;
+        if (share > 0.8) fill.classList.add("warn");
+        bar.append(fill);
+        const facts = el("div", "cloud-budget-facts");
+        const fact = (label: string, value: string) => {
+            const item = el("article");
+            item.append(el("span", "", label), el("strong", "", value));
+            facts.append(item);
+        };
+        fact("This month", `${dollars(data.budget.spent)} of ${data.limits.monthlyBudget} $`);
+        fact("Visitors", `${dollars(data.budget.visitors)} of ${data.limits.visitorBudget} $`);
+        fact("Spending now", `${data.account.spendPerHour.toFixed(2)} $/h`);
+        if (data.account.balance !== undefined) fact("RunPod balance", dollars(data.account.balance));
+        budget.append(facts, bar);
+        roleBadge.textContent = data.role === "owner" ? "Owner" : "Visitor";
+        roleBadge.className = `cloud-role ${data.role}`;
+        signInButton.textContent = data.role === "owner" ? "Sign out" : "Owner sign-in";
+    }
+
+    function renderJobs(data: Overview): void {
+        jobsTable.replaceChildren();
+        if (!data.jobs.length) {
+            jobsTable.append(el("p", "cloud-empty", "No cloud jobs yet."));
+            return;
+        }
+        const head = el("div", "cloud-job cloud-job-head");
+        for (const title of ["Job", "GPU", "Status", "Progress", "Runtime", "Cost", ""]) head.append(el("span", "", title));
+        jobsTable.append(head);
+        for (const job of data.jobs) {
+            const row = el("div", `cloud-job${job.id === selected ? " selected" : ""}`);
+            const name = el("button", "cloud-job-name", job.name);
+            name.type = "button";
+            name.title = `${job.task} · ${job.numEnvs} envs · ${job.role}`;
+            name.addEventListener("click", () => select(job.id));
+            const phase = job.id === selected ? phaseOf(job, live) : (job.endedAt ? job.phase : job.phase === "starting" ? "booting" : job.phase);
+            const status = el("span", `cloud-phase ${phase}`, PHASE_LABEL[phase] ?? phase);
+            const progress = el("div", "cloud-progress");
+            const fill = el("span");
+            fill.style.width = `${Math.min(100, (job.iteration / job.iterations) * 100)}%`;
+            progress.append(fill, el("em", "", `${job.iteration}/${job.iterations}`));
+            const runtime = el("span", "", duration((job.endedAt ?? Date.now()) - job.createdAt));
+            const cost = el("span", "", dollars(job.cost));
+            const actions = el("span", "cloud-job-actions");
+            if (!job.endedAt && job.canControl) {
+                const stop = el("button", "training-cancel-button", "Stop");
+                stop.type = "button";
+                stop.title = "Free the GPU now";
+                stop.addEventListener("click", () => void cancel(job, "terminate"));
+                actions.append(stop);
+            }
+            row.append(name, el("span", "", job.gpu), status, progress, runtime, cost, actions);
+            jobsTable.append(row);
+        }
+    }
+
+    function chart(metrics: Metric[]): SVGSVGElement {
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 640 160");
+        svg.classList.add("cloud-chart");
+        if (metrics.length < 2) {
+            const text = document.createElementNS(svg.namespaceURI, "text");
+            text.setAttribute("x", "320");
+            text.setAttribute("y", "84");
+            text.setAttribute("text-anchor", "middle");
+            text.textContent = "The reward curve appears after the first iterations.";
+            svg.append(text);
+            return svg;
+        }
+        const rewards = metrics.map((metric) => metric.reward_mean);
+        const min = Math.min(...rewards);
+        const max = Math.max(...rewards);
+        const span = max - min || 1;
+        const first = metrics[0].iteration;
+        const last = metrics.at(-1)!.iteration;
+        const points = metrics.map((metric) => {
+            const x = 40 + ((metric.iteration - first) / Math.max(1, last - first)) * 580;
+            const y = 140 - ((metric.reward_mean - min) / span) * 120;
+            return `${x.toFixed(1)},${y.toFixed(1)}`;
+        }).join(" ");
+        const line = document.createElementNS(svg.namespaceURI, "polyline");
+        line.setAttribute("points", points);
+        const label = (x: number, y: number, value: string, anchor = "start") => {
+            const text = document.createElementNS(svg.namespaceURI, "text");
+            text.setAttribute("x", String(x));
+            text.setAttribute("y", String(y));
+            text.setAttribute("text-anchor", anchor);
+            text.textContent = value;
+            svg.append(text);
+        };
+        svg.append(line);
+        label(4, 24, max.toFixed(2));
+        label(4, 142, min.toFixed(2));
+        label(40, 156, `iteration ${first}`);
+        label(620, 156, `${last}`, "end");
+        label(620, 14, "mean reward", "end");
+        return svg;
+    }
+
+    function renderDetail(): void {
+        const job = overview?.jobs.find((candidate) => candidate.id === selected);
+        if (!job) {
+            detail.hidden = true;
+            return;
+        }
+        detail.hidden = false;
+        detail.replaceChildren();
+        const phase = phaseOf(job, live);
+        const title = el("div", "cloud-section-title");
+        title.append(el("strong", "", job.name), el("span", `cloud-phase ${phase}`, PHASE_LABEL[phase] ?? phase));
+        const steps = el("ol", "cloud-steps");
+        const order = ["booting", "isaac", "training", "done"];
+        const reached = FINAL.has(phase) ? 3 : Math.max(0, order.indexOf(phase));
+        ["Rent GPU & download Isaac Lab", "Start Isaac Sim", "Train", "Free the GPU"].forEach((label, index) => {
+            steps.append(el("li", index < reached ? "done" : index === reached ? "current" : "", label));
+        });
+        const facts = el("div", "training-metrics");
+        const fact = (label: string, value: string) => {
+            const item = el("article");
+            item.append(el("span", "", label), el("strong", "", value));
+            facts.append(item);
+        };
+        const lastMetric = live?.metrics.at(-1);
+        fact("Iteration", `${lastMetric?.iteration ?? job.iteration} / ${job.iterations}`);
+        fact("Mean reward", lastMetric ? lastMetric.reward_mean.toFixed(3) : job.reward?.toFixed(3) ?? "—");
+        fact("Time left", estimate(job, live));
+        fact("Cost so far", `${dollars(job.cost)} · ${job.costPerHr.toFixed(2)} $/h`);
+        if (live?.gpu.name) {
+            fact("GPU load", `${live.gpu.util ?? 0} % · ${((live.gpu.memory_used_mb ?? 0) / 1024).toFixed(1)} / ${((live.gpu.memory_total_mb ?? 0) / 1024).toFixed(0)} GB`);
+            fact("Speed", lastMetric?.fps ? `${lastMetric.fps.toLocaleString()} steps/s` : "—");
+            fact("Temperature", live.gpu.temperature !== undefined ? `${live.gpu.temperature} °C` : "—");
+        }
+        fact("Setup", `${job.gpu} · ${job.numEnvs} envs · limit ${job.maxMinutes} min`);
+        detail.append(title, steps, facts, chart(live?.metrics ?? []));
+        const note = job.note ?? live?.status.error;
+        if (note) detail.append(el("p", "generator-message error", note));
+        if (live && FINAL.has(live.phase) && live.finished_at) {
+            const release = (live.finished_at + live.linger_seconds - live.now) * 1000;
+            detail.append(el("p", "generator-message", `Training ended. The GPU is released in about ${duration(release)} — download checkpoints before then.`));
+        }
+        if (live?.checkpoints.length) {
+            const files = el("div", "training-checkpoints");
+            files.append(el("strong", "", "Checkpoints on the pod"));
+            const links = el("span", "cloud-checkpoints");
+            for (const name of live.checkpoints) {
+                const link = el("a", "", name);
+                link.href = `/api/gpu/checkpoint?id=${encodeURIComponent(job.id)}&name=${encodeURIComponent(name)}`;
+                link.download = name;
+                links.append(link);
+            }
+            files.append(links);
+            detail.append(files);
+        }
+        if (!job.endedAt && job.canControl) {
+            const actions = el("div", "cloud-form-actions");
+            const stop = el("button", "secondary-button", "Stop training, keep results a few minutes");
+            stop.type = "button";
+            stop.disabled = Boolean(live && FINAL.has(live.phase));
+            stop.addEventListener("click", () => void cancel(job, "stop"));
+            const kill = el("button", "training-cancel-button", "Free GPU now");
+            kill.type = "button";
+            kill.addEventListener("click", () => void cancel(job, "terminate"));
+            actions.append(stop, kill);
+            detail.append(actions);
+        }
+        if (live?.log_tail.length) {
+            const log = el("details", "cloud-log");
+            log.append(el("summary", "", "Log (last lines)"), el("pre", "", live.log_tail.join("\n")));
+            detail.append(log);
+        }
+    }
+
+    async function refreshOverview(): Promise<void> {
+        try {
+            overview = await api<Overview>("overview");
+            if (overview.role !== "owner" && token()) localStorage.removeItem(TOKEN_KEY);
+            renderBudget(overview);
+            if (!busy) renderForm(overview);
+            renderJobs(overview);
+            renderDetail();
+        } catch (error) {
+            message.textContent = error instanceof Error ? error.message : "Could not load cloud jobs.";
+        }
+    }
+
+    async function refreshDetail(): Promise<void> {
+        if (!selected) return;
+        try {
+            const result = await api<{ job: Job; live: Live | null }>(`job?id=${encodeURIComponent(selected)}`);
+            live = result.live;
+            if (overview) overview.jobs = overview.jobs.map((job) => job.id === result.job.id ? result.job : job);
+            if (overview) renderJobs(overview);
+            renderDetail();
+            if (result.job.endedAt && detailTimer !== null) {
+                window.clearInterval(detailTimer);
+                detailTimer = null;
+                void refreshOverview();
+            }
+        } catch (error) {
+            message.textContent = error instanceof Error ? error.message : "Could not load the job.";
+        }
+    }
+
+    function select(id: string): void {
+        selected = id;
+        live = null;
+        if (detailTimer !== null) window.clearInterval(detailTimer);
+        detailTimer = window.setInterval(() => void refreshDetail(), 5000);
+        if (overview) renderJobs(overview);
+        renderDetail();
+        void refreshDetail();
+    }
+
+    async function cancel(job: Job, mode: "stop" | "terminate"): Promise<void> {
+        const question = mode === "stop"
+            ? `Stop "${job.name}"? The trainer ends now; the GPU stays a few minutes so you can download checkpoints.`
+            : `Free the GPU of "${job.name}" now? Files on the pod that were not downloaded are lost.`;
+        if (!window.confirm(question)) return;
+        try {
+            await api("cancel", { method: "POST", body: JSON.stringify({ id: job.id, mode }) });
+            message.textContent = mode === "stop" ? "Training is stopping." : "GPU released.";
+        } catch (error) {
+            message.textContent = error instanceof Error ? error.message : "Could not stop the job.";
+        }
+        await refreshOverview();
+        if (selected === job.id) await refreshDetail();
+    }
+
+    form.addEventListener("input", updateCostHint);
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        busy = true;
+        startButton.disabled = true;
+        message.textContent = "Renting a GPU…";
+        try {
+            const result = await api<{ job: Job }>("start", {
+                method: "POST",
+                body: JSON.stringify({
+                    task: taskSelect.value, gpu: gpuSelect.value, iterations: Number(iterationsInput.value),
+                    numEnvs: Number(envSelect.value), maxMinutes: Number(minutesInput.value), name: nameInput.value,
+                }),
+            });
+            message.textContent = `Rented ${result.job.gpu} for ${result.job.costPerHr.toFixed(2)} $/h. Downloading Isaac Lab takes a few minutes; progress appears below.`;
+            nameInput.value = "";
+            await refreshOverview();
+            select(result.job.id);
+        } catch (error) {
+            message.textContent = error instanceof Error ? error.message : "Could not start the job.";
+        } finally {
+            busy = false;
+            startButton.disabled = false;
+        }
+    });
+
+    signInButton.addEventListener("click", () => {
+        if (overview?.role === "owner") {
+            localStorage.removeItem(TOKEN_KEY);
+            void refreshOverview();
+            return;
+        }
+        signInForm.hidden = !signInForm.hidden;
+        if (!signInForm.hidden) passwordInput.focus();
+    });
+    signInForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        try {
+            const result = await api<{ token: string }>("login", { method: "POST", body: JSON.stringify({ password: passwordInput.value }) });
+            localStorage.setItem(TOKEN_KEY, result.token);
+            passwordInput.value = "";
+            signInForm.hidden = true;
+            message.textContent = "Signed in. This browser stays signed in.";
+            await refreshOverview();
+        } catch (error) {
+            message.textContent = error instanceof Error ? error.message : "Sign-in failed.";
+        }
+    });
+
+    function setOpen(open: boolean): void {
+        panel.hidden = !open;
+        button.setAttribute("aria-expanded", String(open));
+        if (open) {
+            void refreshOverview().then(() => {
+                const running = overview?.jobs.find((job) => !job.endedAt);
+                if (!selected && running) select(running.id);
+            });
+            if (overviewTimer === null) overviewTimer = window.setInterval(() => void refreshOverview(), 20000);
+            if (selected && detailTimer === null) detailTimer = window.setInterval(() => void refreshDetail(), 5000);
+        } else {
+            for (const timer of [overviewTimer, detailTimer]) if (timer !== null) window.clearInterval(timer);
+            overviewTimer = null;
+            detailTimer = null;
+        }
+    }
+
+    button.addEventListener("click", () => setOpen(panel.hidden === true));
+    closeButton.addEventListener("click", () => setOpen(false));
+}
