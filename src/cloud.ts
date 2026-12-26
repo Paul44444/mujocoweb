@@ -31,7 +31,7 @@ type Live = {
 const TOKEN_KEY = "mujocoweb-gpu-token";
 const FINAL = new Set(["completed", "failed", "stopped", "cancelled", "time_limit", "terminated"]);
 const PHASE_LABEL: Record<string, string> = {
-    starting: "Starting", booting: "Renting GPU · downloading Isaac image", isaac: "Starting Isaac Sim",
+    starting: "Starting", booting: "Downloading Isaac image (usually 3–5 min)", isaac: "Starting Isaac Sim (about 1 min)",
     training: "Training", completed: "Completed", failed: "Failed", stopped: "Stopped",
     cancelled: "Cancelled", time_limit: "Time limit reached", terminated: "Ended",
 };
@@ -114,6 +114,13 @@ export function initCloud(button: HTMLButtonElement): void {
     passwordInput.autocomplete = "current-password";
     const signInSubmit = el("button", "apply-button", "Sign in");
     signInForm.append(passwordInput, signInSubmit);
+    const signInStatus = el("p", "cloud-signin-status");
+    signInStatus.hidden = true;
+    function showSignIn(text: string, kind: "ok" | "error" | "busy"): void {
+        signInStatus.textContent = text;
+        signInStatus.className = `cloud-signin-status ${kind}`;
+        signInStatus.hidden = false;
+    }
 
     const budget = el("section", "cloud-budget");
     const intro = el("p", "training-safety",
@@ -165,7 +172,7 @@ export function initCloud(button: HTMLButtonElement): void {
     const detail = el("section", "cloud-detail");
     detail.hidden = true;
 
-    panel.append(header, signInForm, budget, intro, form, message, jobsHeading, jobsTable, detail);
+    panel.append(header, signInForm, signInStatus, budget, intro, form, message, jobsHeading, jobsTable, detail);
 
     let overview: Overview | null = null;
     let selected: string | null = null;
@@ -361,7 +368,7 @@ export function initCloud(button: HTMLButtonElement): void {
         const steps = el("ol", "cloud-steps");
         const order = ["booting", "isaac", "training", "done"];
         const reached = FINAL.has(phase) ? 3 : Math.max(0, order.indexOf(phase));
-        ["Rent GPU & download Isaac Lab", "Start Isaac Sim", "Train", "Free the GPU"].forEach((label, index) => {
+        ["Rent GPU & download Isaac Lab (~3–5 min)", "Start Isaac Sim (~1 min)", "Train", "Free the GPU"].forEach((label, index) => {
             steps.append(el("li", index < reached ? "done" : index === reached ? "current" : "", label));
         });
         const facts = el("div", "training-metrics");
@@ -511,23 +518,40 @@ export function initCloud(button: HTMLButtonElement): void {
     signInButton.addEventListener("click", () => {
         if (overview?.role === "owner") {
             localStorage.removeItem(TOKEN_KEY);
+            showSignIn("Signed out. You are a visitor now.", "ok");
             void refreshOverview();
             return;
         }
         signInForm.hidden = !signInForm.hidden;
+        signInStatus.hidden = true;
         if (!signInForm.hidden) passwordInput.focus();
     });
     signInForm.addEventListener("submit", async (event) => {
         event.preventDefault();
+        if (!passwordInput.value) {
+            showSignIn("Please enter the password.", "error");
+            return;
+        }
+        signInSubmit.disabled = true;
+        showSignIn("Checking password…", "busy");
         try {
             const result = await api<{ token: string }>("login", { method: "POST", body: JSON.stringify({ password: passwordInput.value }) });
             localStorage.setItem(TOKEN_KEY, result.token);
             passwordInput.value = "";
-            signInForm.hidden = true;
-            message.textContent = "Signed in. This browser stays signed in.";
             await refreshOverview();
+            if (overview?.role === "owner") {
+                signInForm.hidden = true;
+                showSignIn("✓ Signed in as owner. This browser stays signed in for a year.", "ok");
+                window.setTimeout(() => { if (signInStatus.classList.contains("ok")) signInStatus.hidden = true; }, 8000);
+            } else {
+                showSignIn("The password was accepted, but the server did not confirm the owner role. Please try again.", "error");
+            }
         } catch (error) {
-            message.textContent = error instanceof Error ? error.message : "Sign-in failed.";
+            const text = error instanceof Error ? error.message : "Sign-in failed.";
+            showSignIn(`✗ ${text}`, "error");
+            passwordInput.select();
+        } finally {
+            signInSubmit.disabled = false;
         }
     });
 

@@ -2913,3 +2913,8 @@ body.panel-open {
     .cloud-job { grid-template-columns: 1fr 1fr; }
     .cloud-job-head { display: none; }
 }
+.cloud-signin[hidden], .cloud-signin-status[hidden] { display: none; }
+.cloud-signin-status { margin: 8px 0 0; padding: 8px 11px; border-radius: 8px; font-size: .85rem; border: 1px solid #3f3f46; color: #d4d4d8; }
+.cloud-signin-status.ok { border-color: #4d7c0f; background: #1a2e05; color: #d9f99d; }
+.cloud-signin-status.error { border-color: #7f1d1d; background: #2a0f0f; color: #fecaca; }
+.cloud-signin-status.busy { color: #a1a1aa; }
