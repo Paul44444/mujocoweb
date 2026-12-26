@@ -87,11 +87,13 @@ function estimate(job: Job, live: Live | null): string {
 }
 
 export function initCloud(button: HTMLButtonElement): void {
-    const panel = el("aside", "training-panel cloud-panel");
+    // The panel sits permanently below the live simulation; without that spot it floats.
+    const dock = document.querySelector<HTMLElement>("#cloudDock");
+    const panel = el(dock ? "section" : "aside", dock ? "cloud-panel docked" : "training-panel cloud-panel");
     panel.id = "cloudPanel";
-    panel.hidden = true;
+    panel.hidden = !dock;
     panel.setAttribute("aria-label", "Cloud GPU training");
-    document.body.append(panel);
+    (dock ?? document.body).append(panel);
 
     const header = el("div", "training-panel-header");
     const heading = el("div");
@@ -572,6 +574,21 @@ export function initCloud(button: HTMLButtonElement): void {
         }
     }
 
-    button.addEventListener("click", () => setOpen(panel.hidden === true));
-    closeButton.addEventListener("click", () => setOpen(false));
+    if (dock) {
+        // Always shown; it only polls while it is on screen.
+        closeButton.hidden = true;
+        let visible = false;
+        new IntersectionObserver((entries) => {
+            const now = entries.some((entry) => entry.isIntersecting);
+            if (now !== visible) {
+                visible = now;
+                setOpen(now);
+                panel.hidden = false;
+            }
+        }, { rootMargin: "200px" }).observe(panel);
+        button.addEventListener("click", () => panel.scrollIntoView({ behavior: "smooth", block: "start" }));
+    } else {
+        button.addEventListener("click", () => setOpen(panel.hidden === true));
+        closeButton.addEventListener("click", () => setOpen(false));
+    }
 }

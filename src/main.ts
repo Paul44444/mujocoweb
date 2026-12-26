@@ -284,6 +284,8 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         </div>
       </div>
 
+      <div id="cloudDock" class="cloud-dock"></div>
+
       <div class="theory-section">
         <div class="theory-header">
           <h2>Technical Deep Dive</h2>
@@ -688,7 +690,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
     <div id="aiBuilderView" class="ai-builder-view" hidden></div>
     <div class="ai-assistant-context">
       <span aria-hidden="true">◉</span><span id="aiAssistantContext">Isaac Lab · no source file selected</span>
-      <label class="ai-model-picker" title="Which AI model answers"><span class="sr-only">AI model</span><select id="aiAssistantModel"><option value="claude-opus-5-5">Claude Opus 5.5</option><option value="claude-sonnet-5-5">Claude Sonnet 5.5</option><option value="claude-haiku-5-5">Claude Haiku 5.5</option><option value="gpt-5.4-mini">GPT-5.4 mini</option></select></label>
+      <label class="ai-model-picker" title="Which AI model answers"><span class="sr-only">AI model</span><select id="aiAssistantModel"><option value="claude-opus-5-6">Claude Opus 5.6</option><option value="claude-opus-5-5" selected>Claude Opus 5.5</option><option value="claude-sonnet-5-5">Claude Sonnet 5.5</option><option value="claude-haiku-5-5">Claude Haiku 5.5</option><option value="gpt-5.4-mini">GPT-5.4 mini</option></select></label>
       <label class="ai-file-context-toggle" title="When enabled, the current file is sent to the selected AI provider with your next message"><input id="aiAssistantIncludeFile" type="checkbox" /> Share current file</label>
     </div>
     <div id="aiAssistantMessages" class="ai-assistant-messages" aria-live="polite"></div>

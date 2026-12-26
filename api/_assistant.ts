@@ -9,7 +9,8 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 export type ModelInfo = { id: string; label: string; hint: string; provider: "anthropic" | "openai" };
 
 export const MODELS: ModelInfo[] = [
-    { id: "claude-opus-5-5", label: "Claude Opus 5.5", hint: "Most capable, slower", provider: "anthropic" },
+    { id: "claude-opus-5-6", label: "Claude Opus 5.6", hint: "Newest and most capable, slower", provider: "anthropic" },
+    { id: "claude-opus-5-5", label: "Claude Opus 5.5", hint: "Very capable, slower", provider: "anthropic" },
     { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", hint: "Fast and capable", provider: "anthropic" },
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", hint: "Fastest, lightest", provider: "anthropic" },
     { id: "gpt-5.4-mini", label: "GPT-5.4 mini", hint: "Small OpenAI model", provider: "openai" },
@@ -17,7 +18,7 @@ export const MODELS: ModelInfo[] = [
 export const DEFAULT_MODEL = "claude-opus-5-5";
 const OPENAI_FALLBACK = "gpt-5.4-mini";
 // Server-side refusal fallback ("default" routing) exists for these Claude models only.
-const SERVER_FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-sonnet-5-5"]);
+const SERVER_FALLBACK_MODELS = new Set(["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-5"]);
 
 const LOCAL_BLOCK_PATTERN = /(?:child|minor|kind|minderj[aä]hrig).{0,40}(?:sexual|porn|nackt|nude|missbrauch|abuse)/i;
 
