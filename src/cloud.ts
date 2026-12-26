@@ -210,7 +210,7 @@ export function initCloud(button: HTMLButtonElement): void {
         }
         gpuSelect.replaceChildren(...options);
         gpuSelect.value = options.some((option) => option.value === keepGpu && !option.disabled) ? keepGpu : "auto";
-        const keepEnvs = envSelect.value || "128";
+        const keepEnvs = envSelect.value || "16";
         envSelect.replaceChildren(...data.limits.envs.map((count) => {
             const option = el("option", "", String(count));
             option.value = String(count);

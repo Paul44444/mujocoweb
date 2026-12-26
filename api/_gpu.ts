@@ -38,8 +38,8 @@ export const LIMITS = {
     // training clock starts; this much extra time is allowed and budgeted.
     setupMinutes: 25,
     lingerSeconds: 180,
-    owner: { maxMinutes: 60, maxConcurrent: 2, maxIterations: 1500, envs: [64, 128, 256, 512] },
-    visitor: { maxMinutes: 15, maxConcurrent: 1, maxIterations: 150, envs: [64, 128, 256], perDay: 3 },
+    owner: { maxMinutes: 60, maxConcurrent: 2, maxIterations: 1500, envs: [16, 32, 64, 128, 256, 512] },
+    visitor: { maxMinutes: 15, maxConcurrent: 1, maxIterations: 150, envs: [16, 32, 64, 128, 256], perDay: 3 },
 };
 
 export type GpuChoice = { id: string; label: string; vram: number };
