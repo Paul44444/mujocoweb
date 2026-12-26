@@ -57,7 +57,7 @@ export const TASKS = [
 ];
 
 const IMAGE = process.env.GPU_IMAGE ?? "nvcr.io/nvidia/isaac-lab:2.2.0";
-const CODE_REPO = "https://github.com/Paul44444/mujocoweb_backend.git";
+const CODE_REPO = "Paul44444/mujocoweb_backend";
 const CODE_REF = process.env.GPU_CODE_REF ?? "main";
 const POD_PREFIX = "mjw-job-";
 
@@ -117,16 +117,34 @@ export async function terminatePod(podId: string): Promise<void> {
     await runpod(`mutation { podTerminate(input:{podId:${JSON.stringify(podId)}}) }`);
 }
 
-async function createPod(gpuId: string, name: string, env: Record<string, string>) {
-    const boot = `mkdir -p /job && cd /job && git clone -q --depth 1 -b ${CODE_REF} ${CODE_REPO} code > /job/setup.log 2>&1; `
-        + "P=${ISAACLAB_PATH:-/workspace/isaaclab}/_isaac_sim/python.sh; exec $P -u /job/code/cloud/job_agent.py";
-    const envList = Object.entries(env).map(([key, value]) => `{key:${JSON.stringify(key)},value:${JSON.stringify(value)}}`).join(",");
-    const data = await runpod<{ podFindAndDeployOnDemand: { id: string; costPerHr: number; machine: { gpuDisplayName: string } | null } }>(
-        `mutation { podFindAndDeployOnDemand(input:{cloudType:ALL, gpuCount:1, volumeInGb:0, containerDiskInGb:60,
-        minVcpuCount:4, minMemoryInGb:16, gpuTypeId:${JSON.stringify(gpuId)}, name:${JSON.stringify(name)},
-        imageName:${JSON.stringify(IMAGE)}, dockerArgs:${JSON.stringify(`bash -c ${JSON.stringify(boot)}`)},
-        ports:"8000/http", env:[${envList}]}) { id costPerHr machine { gpuDisplayName } } }`);
-    return data.podFindAndDeployOnDemand;
+async function createPod(gpuId: string, name: string, env: Record<string, string>, stopAt: Date) {
+    const key = process.env.RUNPOD_API_KEY;
+    if (!key) throw new HttpError(503, "Cloud GPUs are not configured (no RunPod key).");
+    // The Isaac Lab image has its own ENTRYPOINT (the streaming app), so it is replaced.
+    // Isaac Sim's Python downloads the agent; the agent downloads the rest of the code.
+    const agentUrl = `https://raw.githubusercontent.com/${CODE_REPO}/${CODE_REF}/cloud/job_agent.py`;
+    const boot = "mkdir -p /job && P=/isaac-sim/python.sh && "
+        + `$P -c "import urllib.request as u; u.urlretrieve('${agentUrl}', '/job/job_agent.py')" && `
+        + "exec $P -u /job/job_agent.py; echo 'agent failed to start'; sleep 600";
+    const response = await fetch("https://api.runpod.io/v2/pods", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+            name, image: IMAGE, cloud: "COMMUNITY",
+            gpu: { id: gpuId, count: 1, minRamPerGpu: 16, minVcpuCountPerGpu: 4 },
+            disk: 60, ports: ["8000/http"], entrypoint: ["bash", "-c"], cmd: [boot],
+            env: { ...env, JOB_CODE_REPO: CODE_REPO, JOB_CODE_REF: CODE_REF },
+            stopAt: stopAt.toISOString().replace(/\.\d+Z$/, "Z"),
+        }),
+        signal: AbortSignal.timeout(30000),
+    });
+    const body = await response.json().catch(() => ({})) as { id?: string; cost?: number; gpu?: { id?: string }; detail?: string };
+    if (!response.ok || !body.id) {
+        if (/no longer any instances|not available|capacity/i.test(body.detail ?? "")) throw new HttpError(409, "supply");
+        throw new HttpError(502, `RunPod: ${body.detail ?? `request failed (${response.status})`}`);
+    }
+    const label = GPU_CHOICES.find((choice) => choice.id === (body.gpu?.id ?? gpuId))?.label ?? gpuId;
+    return { id: body.id, costPerHr: Number(body.cost ?? 0), gpuLabel: label };
 }
 
 // ---------------------------------------------------------------------------
@@ -253,7 +271,8 @@ export async function reconcile(jobs: Job[]): Promise<{ jobs: Job[]; changed: bo
     for (const job of jobs) {
         if (job.endedAt) continue;
         const pod = pods.find((candidate) => candidate.id === job.id);
-        if (!pod) {
+        if (!pod || pod.desiredStatus === "EXITED" || pod.desiredStatus === "TERMINATED") {
+            if (pod) await terminatePod(pod.id).catch(() => undefined);
             job.endedAt = now;
             if (!FINAL_PHASES.has(job.phase)) job.phase = "terminated";
             changed = true;
@@ -342,6 +361,7 @@ export async function createJob(req: VercelRequest): Promise<Job> {
             throw new HttpError(402, "The visitor share of this month's GPU budget is used up.");
         }
         try {
+            const createdAt = Date.now();
             const pod = await createPod(offer.id, podName, {
                 JOB_TOKEN: jobToken(podName),
                 JOB_NAME: name,
@@ -354,11 +374,11 @@ export async function createJob(req: VercelRequest): Promise<Job> {
                 ACCEPT_EULA: "Y",
                 PRIVACY_CONSENT: "Y",
                 NVIDIA_DRIVER_CAPABILITIES: "all",
-            });
+            }, new Date(createdAt + reserveHours * 3600000));
             const job: Job = {
                 id: pod.id, podName, name, task: task.id, iterations, numEnvs, maxMinutes,
-                gpu: pod.machine?.gpuDisplayName ?? offer.label, costPerHr: pod.costPerHr,
-                role: owner ? "owner" : "visitor", client, createdAt: Date.now(), endedAt: null,
+                gpu: pod.gpuLabel, costPerHr: pod.costPerHr || (offer.price ?? LIMITS.maxPricePerHour),
+                role: owner ? "owner" : "visitor", client, createdAt, endedAt: null,
                 phase: "starting", iteration: 0, reward: null, note: null,
             };
             try {
