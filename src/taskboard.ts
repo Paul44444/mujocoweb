@@ -69,6 +69,23 @@ const ROWS: Row[] = [
 ];
 
 const STORAGE_KEY = "mjw-task-load-seconds";
+const OWNER_TOKEN_KEY = "mujocoweb-gpu-token"; // same owner sign-in as the Cloud GPU panel
+
+const ownerToken = () => { try { return localStorage.getItem(OWNER_TOKEN_KEY) || ""; } catch { return ""; } };
+
+// Crop the live frame to 16:9 and shrink it to a small JPEG.
+export async function frameToThumbnail(image: HTMLImageElement): Promise<Blob | null> {
+    const w = image.naturalWidth, h = image.naturalHeight;
+    if (!w || !h) return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = 480;
+    canvas.height = 270;
+    const target = 16 / 9;
+    let sw = w, sh = h, sx = 0, sy = 0;
+    if (w / h > target) { sw = h * target; sx = (w - sw) / 2; } else { sh = w / target; sy = (h - sh) / 2; }
+    canvas.getContext("2d")!.drawImage(image, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+    return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), "image/jpeg", 0.82));
+}
 
 function measured(): Record<string, number> {
     try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); } catch { return {}; }
@@ -91,11 +108,42 @@ export function initTaskBoard(options: {
     isActiveSame: (tile: TileRef) => boolean; // already loaded and connected
     load: (tile: TileRef) => Promise<void>;
     onLoaded?: () => void;
-}): {refresh: () => void} {
+    captureFrame?: () => Promise<Blob | null>; // current live frame, for the owner's thumbnail button
+}): {refresh: () => void; needsThumbnail: (tile: TileRef) => boolean; saveThumbnail: (tile: TileRef, jpeg: Blob) => Promise<boolean>} {
     const {root} = options;
     let loading: {key: string; start: number; estimate: number} | null = null;
     let message: {text: string; kind: "ok" | "error"} | null = null;
     let ticker = 0;
+    let thumbs: Record<string, number> = {};
+    let thumbsLoaded = false;
+    const attempted = new Set<string>();
+
+    async function loadThumbs(): Promise<void> {
+        try {
+            const response = await fetch("/api/thumbnails");
+            if (response.ok) thumbs = ((await response.json()) as {thumbs: Record<string, number>}).thumbs ?? {};
+            thumbsLoaded = response.ok;
+        } catch { /* board works without pictures */ }
+        if (!loading) render();
+    }
+
+    async function saveThumbnail(tile: TileRef, jpeg: Blob): Promise<boolean> {
+        const token = ownerToken();
+        if (!token) return false;
+        attempted.add(keyOf(tile));
+        try {
+            const response = await fetch(`/api/thumbnails?key=${encodeURIComponent(keyOf(tile))}`, {
+                method: "POST", headers: {"Content-Type": "image/jpeg", Authorization: `Bearer ${token}`}, body: jpeg,
+            });
+            if (!response.ok) return false;
+            const data = await response.json() as {uploadedAt: number};
+            thumbs[keyOf(tile)] = data.uploadedAt;
+            if (!loading) render();
+            return true;
+        } catch {
+            return false;
+        }
+    }
 
     root.classList.add("task-board");
     root.innerHTML = `
@@ -152,6 +200,11 @@ export function initTaskBoard(options: {
                   const cls = ["task-tile", tile.basedOn ? "variant" : "", isActive ? "active" : "", isLoading ? "loading" : ""].join(" ");
                   return `<button type="button" class="${cls}" data-engine="${tile.engine}" data-task="${tile.task}" ${loading && !isLoading ? "disabled" : ""}
                       data-tip="${escapeHtml(isActive ? "Currently loaded" : `Load ${tile.title} · about ${fmt(estimateFor(tile))}${known ? " (measured last time)" : ""}`)}">
+                    <span class="task-tile-thumb">${thumbs[key]
+                        ? `<img src="/api/thumbnails?key=${encodeURIComponent(key)}&v=${thumbs[key]}" alt="" loading="lazy" decoding="async" />`
+                        : `<span class="task-tile-nothumb">No preview yet</span>`}
+                      ${isActive && options.captureFrame && ownerToken() ? `<span class="task-tile-snap" role="button" tabindex="0" data-snap="1" data-tip="Save the current live frame as this task's thumbnail">📷</span>` : ""}
+                    </span>
                     ${tile.basedOn ? `<span class="task-tile-variant">↳ variant of ${escapeHtml(tile.basedOn)}</span>` : ""}
                     <strong>${escapeHtml(tile.title)}</strong>
                     <span class="task-tile-detail">${escapeHtml(tile.detail)}</span>
@@ -167,6 +220,16 @@ export function initTaskBoard(options: {
     }
 
     rowsEl.addEventListener("click", async (event) => {
+        const snap = (event.target as Element).closest<HTMLElement>("[data-snap]");
+        if (snap && options.captureFrame) {
+            event.stopPropagation();
+            const tile = options.getActive();
+            const jpeg = await options.captureFrame();
+            const ok = jpeg ? await saveThumbnail(tile, jpeg) : false;
+            message = ok ? {text: "✓ Thumbnail updated from the live frame.", kind: "ok"} : {text: "✗ Could not save the thumbnail (owner sign-in needed, and the simulation must show a picture).", kind: "error"};
+            render();
+            return;
+        }
         const button = (event.target as Element).closest<HTMLButtonElement>(".task-tile");
         if (!button || loading) return;
         const tile = ROWS.flatMap((r) => r.tiles).find((t) => t.engine === button.dataset.engine && t.task === button.dataset.task);
@@ -198,5 +261,12 @@ export function initTaskBoard(options: {
     });
 
     render();
-    return {refresh: () => { if (!loading) render(); }};
+    void loadThumbs();
+    return {
+        refresh: () => { if (!loading) render(); },
+        // True when the owner is signed in and this task has no picture yet (asked once per page visit).
+        needsThumbnail: (tile) => thumbsLoaded && !!ownerToken() && !thumbs[keyOf(tile)] && !attempted.has(keyOf(tile))
+            && ROWS.some((row) => row.tiles.some((t) => keyOf(t) === keyOf(tile))),
+        saveThumbnail,
+    };
 }

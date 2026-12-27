@@ -8,7 +8,7 @@ import {captureEvent, initializeAnalytics} from "./analytics";
 import {initBuilder} from "./builder";
 import {initCloud} from "./cloud";
 import {icon, initTooltips} from "./icons";
-import {initTaskBoard, type TileRef} from "./taskboard";
+import {frameToThumbnail, initTaskBoard, type TileRef} from "./taskboard";
 
 initializeAnalytics();
 
@@ -2667,7 +2667,21 @@ const taskBoard = initTaskBoard({
         && tile.task === (tile.engine === "isaaclab" ? selectedIsaacTask : selectedTaskId)
         && socket !== null && socket.readyState === WebSocket.OPEN,
     load: loadBoardTile,
+    captureFrame: () => frameToThumbnail(simulationImage),
 });
+// Every task that has no thumbnail yet gets one automatically: when the owner's
+// browser has shown it live for a few seconds, the current frame is saved.
+let thumbnailCandidate: {key: string; since: number} | null = null;
+window.setInterval(() => {
+    const tile: TileRef = {engine: selectedSimulationEngine, task: selectedSimulationEngine === "isaaclab" ? selectedIsaacTask : selectedTaskId};
+    const live = socket !== null && socket.readyState === WebSocket.OPEN && simulationImage.classList.contains("visible");
+    if (!live || !taskBoard.needsThumbnail(tile)) { thumbnailCandidate = null; return; }
+    const key = `${tile.engine}:${tile.task}`;
+    if (thumbnailCandidate?.key !== key) { thumbnailCandidate = {key, since: Date.now()}; return; }
+    if (Date.now() - thumbnailCandidate.since < 4000) return;
+    thumbnailCandidate = null;
+    void frameToThumbnail(simulationImage).then((jpeg) => jpeg && taskBoard.saveThumbnail(tile, jpeg));
+}, 1500);
 document.querySelector<HTMLButtonElement>("#taskBoardButton")!.addEventListener("click", () => {
     document.querySelector<HTMLElement>("#taskBoard")!.scrollIntoView({behavior: "smooth", block: "start"});
 });
