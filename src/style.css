@@ -2922,3 +2922,41 @@ body.panel-open {
 .cloud-dock { margin: 22px 0 8px; }
 .cloud-panel.docked { position: static; width: auto; max-height: none; overflow: visible; padding: 20px 22px; border: 1px solid #3f3f46; border-radius: 16px; background: rgba(18, 18, 22, 0.98); color: #e4e4e7; scroll-margin-top: 16px; }
 .cloud-panel.docked[hidden] { display: block; }
+
+/* Icon-only buttons with a hover tooltip (data-tip, see src/icons.ts). */
+.setup-button.icon-only {
+    justify-content: center;
+    gap: 0;
+    padding: 9px;
+    min-width: 38px;
+}
+.setup-button.icon-only svg { width: 18px; height: 18px; color: #d4d4d8; }
+.setup-button.icon-only:hover:not(:disabled) svg,
+.setup-button.icon-only[aria-expanded="true"] svg { color: #a3e635; }
+.setup-button.icon-only:disabled { cursor: not-allowed; opacity: 0.45; }
+.scene-delete-button.icon-only:not(:disabled) svg { color: #fca5a5; }
+.demo-icon svg { color: #f87171 !important; }
+.camera-controls button.icon-only { display: inline-flex; padding: 5px; }
+.camera-controls button.icon-only svg { width: 15px; height: 15px; }
+#setupButton.icon-only svg { color: #a3e635; }
+
+.ui-tooltip {
+    position: fixed;
+    z-index: 10000;
+    max-width: 260px;
+    padding: 6px 9px;
+    border: 1px solid #3f3f46;
+    border-radius: 7px;
+    color: #f4f4f5;
+    background: rgba(9, 9, 11, 0.96);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+    font-size: 0.76rem;
+    font-weight: 500;
+    line-height: 1.35;
+    pointer-events: none;
+}
+.ui-tooltip[hidden] { display: none; }
+
+@media (max-width: 760px) {
+    .setup-button.icon-only { flex: 0 0 auto; }
+}

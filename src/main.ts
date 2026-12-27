@@ -7,6 +7,7 @@ import {EditorView, keymap} from "@codemirror/view";
 import {captureEvent, initializeAnalytics} from "./analytics";
 import {initBuilder} from "./builder";
 import {initCloud} from "./cloud";
+import {icon, initTooltips} from "./icons";
 
 initializeAnalytics();
 
@@ -135,10 +136,10 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
             </button>
             <div class="scene-toolbar" aria-label="Scene storage">
               <select id="sceneSelect" class="scene-toolbar-select" aria-label="Scene to load"><option value="">Loading scenes…</option></select>
-              <button id="sceneLoadButton" class="setup-button scene-toolbar-button" type="button">Load</button>
-              <button id="sceneDeleteButton" class="setup-button scene-toolbar-button scene-delete-button" type="button" disabled>Delete</button>
+              <button id="sceneLoadButton" class="setup-button scene-toolbar-button icon-only" type="button" data-tip="Load the selected scene" aria-label="Load the selected scene">${icon("load")}</button>
+              <button id="sceneDeleteButton" class="setup-button scene-toolbar-button scene-delete-button icon-only" type="button" disabled data-tip="Delete the selected scene" aria-label="Delete the selected scene">${icon("trash")}</button>
               <input id="sceneNameInput" class="scene-toolbar-name" value="DAPG Relocate Start" maxlength="48" aria-label="Scene name for saving" />
-              <button id="sceneSaveButton" class="setup-button scene-toolbar-button" type="button">Save</button>
+              <button id="sceneSaveButton" class="setup-button scene-toolbar-button icon-only" type="button" data-tip="Save the scene under this name" aria-label="Save the scene under this name">${icon("save")}</button>
             </div>
             <div id="checkpointToolbar" class="checkpoint-toolbar" aria-label="Isaac policy checkpoint">
               <select id="checkpointSelect" aria-label="Policy checkpoint" hidden><option value="">Scripted preview</option></select>
@@ -146,26 +147,25 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
                 <button id="checkpointMenuButton" class="checkpoint-menu-button" type="button" aria-haspopup="listbox" aria-expanded="false"><span id="checkpointMenuLabel">Scripted preview</span><span aria-hidden="true">▾</span></button>
                 <div id="checkpointMenu" class="checkpoint-menu" role="listbox" hidden></div>
               </div>
-              <button id="checkpointLoadButton" class="setup-button scene-toolbar-button" type="button">Load policy</button>
+              <button id="checkpointLoadButton" class="setup-button scene-toolbar-button icon-only" type="button" data-tip="Load the selected policy checkpoint" aria-label="Load the selected policy checkpoint">${icon("policy")}</button>
             </div>
-            <button id="setupButton" class="setup-button" type="button" aria-haspopup="dialog" aria-controls="setupPanel">
+            <button id="setupButton" class="setup-button icon-only" type="button" aria-haspopup="dialog" aria-controls="setupPanel" data-tip="Experiment setup: robot, task and objects" aria-label="Experiment setup: robot, task and objects">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <circle cx="12" cy="12" r="3"/>
                 <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 8.94 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.52-1H3v-4h.08A1.7 1.7 0 0 0 4.6 8.94a1.7 1.7 0 0 0-.34-1.88L4.2 7l2.83-2.83.06.06A1.7 1.7 0 0 0 8.97 4.6 1.7 1.7 0 0 0 10 3.08V3h4v.08a1.7 1.7 0 0 0 1.06 1.52 1.7 1.7 0 0 0 1.88-.34L17 4.2 19.83 7l-.06.06a1.7 1.7 0 0 0-.34 1.88A1.7 1.7 0 0 0 20.92 10H21v4h-.08A1.7 1.7 0 0 0 19.4 15Z"/>
               </svg>
-              Experiment setup
             </button>
-            <button id="codeEditorButton" class="setup-button" type="button" aria-controls="codeEditorPane" aria-expanded="false">Code editor</button>
-            <button id="trainingButton" class="setup-button" type="button" aria-controls="trainingPanel" aria-expanded="false">Training</button>
-            <button id="cloudButton" class="setup-button" type="button" aria-controls="cloudPanel" aria-expanded="false" title="Train on a rented RunPod GPU">Cloud GPU</button>
-            <button id="demoModeButton" class="setup-button" type="button" aria-controls="demoPanel" aria-expanded="false">● Demo</button>
-            <button id="isaacDesktopButton" class="setup-button" type="button" title="Open the current scene in Isaac Lab on the backend computer">Open in Isaac Lab</button>
-            <button id="sceneEditButton" class="setup-button" type="button" hidden>Edit scene</button>
+            <button id="codeEditorButton" class="setup-button icon-only" type="button" aria-controls="codeEditorPane" aria-expanded="false" data-tip="Code editor" aria-label="Code editor">${icon("code")}</button>
+            <button id="trainingButton" class="setup-button icon-only" type="button" aria-controls="trainingPanel" aria-expanded="false" data-tip="Training on the backend computer" aria-label="Training on the backend computer">${icon("training")}</button>
+            <button id="cloudButton" class="setup-button icon-only" type="button" aria-controls="cloudPanel" aria-expanded="false" data-tip="Cloud GPU: train on a rented RunPod GPU" aria-label="Cloud GPU: train on a rented RunPod GPU">${icon("cloud")}</button>
+            <button id="demoModeButton" class="setup-button icon-only demo-icon" type="button" aria-controls="demoPanel" aria-expanded="false" data-tip="Demonstration mode: record keyboard demos" aria-label="Demonstration mode: record keyboard demos">${icon("record")}</button>
+            <button id="isaacDesktopButton" class="setup-button icon-only" type="button" data-tip="Open the current scene in Isaac Lab on the backend computer" aria-label="Open the current scene in Isaac Lab on the backend computer">${icon("monitor")}</button>
+            <button id="sceneEditButton" class="setup-button icon-only" type="button" hidden data-tip="Edit scene" aria-label="Edit scene">${icon("edit")}</button>
             <button id="startButton" type="button">
               <span class="playback-icon play-icon" aria-hidden="true"></span>
               <span class="playback-label">Start simulation</span>
             </button>
-            <button id="episodeResetButton" class="setup-button" type="button" disabled title="Reset robot and task object while keeping the camera">↻ Reset</button>
+            <button id="episodeResetButton" class="setup-button icon-only" type="button" disabled data-tip="Reset robot and task object (camera stays)" aria-label="Reset robot and task object (camera stays)">${icon("reset")}</button>
           </div>
         </div>
 
@@ -235,7 +235,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
 
           <div class="camera-controls" aria-label="Camera controls">
             <span id="cameraHelp">Drag to orbit · Scroll or pinch to zoom</span>
-            <button id="resetCameraButton" type="button" disabled>Reset view</button>
+            <button id="resetCameraButton" class="icon-only" type="button" disabled data-tip="Reset camera view" aria-label="Reset camera view">${icon("focus")}</button>
           </div>
         </div>
 
@@ -2655,6 +2655,7 @@ aiAssistantClearButton.addEventListener("click", () => {
 });
 aiAssistantSceneButton.addEventListener("click", () => void buildAssistantScene());
 initCloud(document.querySelector<HTMLButtonElement>("#cloudButton")!);
+initTooltips();
 const environmentBuilder = initBuilder({root: aiBuilderView, url: backendHttpUrl, refreshBackend: refreshPublishedBackendUrl});
 function setAssistantMode(mode: "chat" | "builder"): void {
     const builder = mode === "builder";
@@ -2946,7 +2947,8 @@ function updateEngineUi(): void {
     trainingButton.disabled = false;
     isaacDesktopButton.hidden = usesMujoco;
     isaacDesktopButton.disabled = usesMujoco;
-    trainingButton.title = usesMujoco ? "Open DAPG training" : "Open parallel Isaac Lab training";
+    trainingButton.dataset.tip = usesMujoco ? "Training: DAPG on the backend computer" : "Training: parallel Isaac Lab on the backend computer";
+    trainingButton.setAttribute("aria-label", trainingButton.dataset.tip);
     checkpointToolbar.hidden = usesMujoco;
     policyEvaluationControls.hidden = usesMujoco || selectedIsaacTask === "graspgen" || selectedIsaacTask === "rack_vision" || selectedIsaacTask === "rack_five" || selectedIsaacTask === "incubator" || isCellLabTask(selectedIsaacTask);
     document.querySelector<HTMLElement>("#graspVariationControls")!.hidden = usesMujoco || selectedIsaacTask !== "graspgen";
