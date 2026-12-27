@@ -8,6 +8,7 @@ import {captureEvent, initializeAnalytics} from "./analytics";
 import {initBuilder} from "./builder";
 import {initCloud} from "./cloud";
 import {icon, initTooltips} from "./icons";
+import {initTaskBoard, type TileRef} from "./taskboard";
 
 initializeAnalytics();
 
@@ -155,6 +156,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
                 <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 8.94 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.52-1H3v-4h.08A1.7 1.7 0 0 0 4.6 8.94a1.7 1.7 0 0 0-.34-1.88L4.2 7l2.83-2.83.06.06A1.7 1.7 0 0 0 8.97 4.6 1.7 1.7 0 0 0 10 3.08V3h4v.08a1.7 1.7 0 0 0 1.06 1.52 1.7 1.7 0 0 0 1.88-.34L17 4.2 19.83 7l-.06.06a1.7 1.7 0 0 0-.34 1.88A1.7 1.7 0 0 0 20.92 10H21v4h-.08A1.7 1.7 0 0 0 19.4 15Z"/>
               </svg>
             </button>
+            <button id="taskBoardButton" class="setup-button icon-only" type="button" data-tip="Environments &amp; tasks overview" aria-label="Environments and tasks overview">${icon("grid")}</button>
             <button id="codeEditorButton" class="setup-button icon-only" type="button" aria-controls="codeEditorPane" aria-expanded="false" data-tip="Code editor" aria-label="Code editor">${icon("code")}</button>
             <button id="trainingButton" class="setup-button icon-only" type="button" aria-controls="trainingPanel" aria-expanded="false" data-tip="Training on the backend computer" aria-label="Training on the backend computer">${icon("training")}</button>
             <button id="cloudButton" class="setup-button icon-only" type="button" aria-controls="cloudPanel" aria-expanded="false" data-tip="Cloud GPU: train on a rented RunPod GPU" aria-label="Cloud GPU: train on a rented RunPod GPU">${icon("cloud")}</button>
@@ -283,6 +285,8 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
       </section>
         </div>
       </div>
+
+      <div id="taskBoard"></div>
 
       <div id="cloudDock" class="cloud-dock"></div>
 
@@ -2656,6 +2660,56 @@ aiAssistantClearButton.addEventListener("click", () => {
 aiAssistantSceneButton.addEventListener("click", () => void buildAssistantScene());
 initCloud(document.querySelector<HTMLButtonElement>("#cloudButton")!);
 initTooltips();
+const taskBoard = initTaskBoard({
+    root: document.querySelector<HTMLElement>("#taskBoard")!,
+    getActive: () => ({engine: selectedSimulationEngine, task: selectedSimulationEngine === "isaaclab" ? selectedIsaacTask : selectedTaskId}),
+    isActiveSame: (tile) => tile.engine === selectedSimulationEngine
+        && tile.task === (tile.engine === "isaaclab" ? selectedIsaacTask : selectedTaskId)
+        && socket !== null && socket.readyState === WebSocket.OPEN,
+    load: loadBoardTile,
+});
+document.querySelector<HTMLButtonElement>("#taskBoardButton")!.addEventListener("click", () => {
+    document.querySelector<HTMLElement>("#taskBoard")!.scrollIntoView({behavior: "smooth", block: "start"});
+});
+
+async function waitForFirstFrame(timeoutMs: number): Promise<void> {
+    simulationImage.classList.remove("visible");
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        if (simulationImage.classList.contains("visible")) return;
+        await new Promise((resolve) => window.setTimeout(resolve, 400));
+    }
+}
+
+async function loadBoardTile(tile: TileRef): Promise<void> {
+    captureEvent("task_board_load", {engine: tile.engine, task: tile.task});
+    if (tile.engine === "mujoco") {
+        selectedSimulationEngine = "mujoco";
+        activateEngineScene("mujoco");
+        populateTask(tile.task in taskCatalog ? tile.task as TaskId : "relocate");
+        resetSimulationForConfiguration();
+        updateEngineUi();
+        applyConfiguration();
+        connectToSimulation(false, true);
+        await waitForFirstFrame(60_000);
+        return;
+    }
+    const task = tile.task as IsaacTask;
+    if (selectedSimulationEngine !== "isaaclab") {
+        selectedSimulationEngine = "isaaclab";
+        activateEngineScene("isaaclab");
+        updateEngineUi();
+    }
+    if (task === selectedIsaacTask) {
+        resetSimulationForConfiguration();
+        applyConfiguration();
+        connectToSimulation(false, true);
+    } else {
+        await selectIsaacTask(task);
+        if (selectedIsaacTask !== task) throw new Error(statusText.textContent || "Isaac Lab could not switch to this task.");
+    }
+    await waitForFirstFrame(120_000);
+}
 const environmentBuilder = initBuilder({root: aiBuilderView, url: backendHttpUrl, refreshBackend: refreshPublishedBackendUrl});
 function setAssistantMode(mode: "chat" | "builder"): void {
     const builder = mode === "builder";
@@ -2805,6 +2859,7 @@ function validateConfiguration(): boolean {
 
 function applyConfiguration(): void {
     updateIncubatorControls();
+    window.setTimeout(() => taskBoard?.refresh(), 0);
     const graspTest = selectedSimulationEngine === "isaaclab" && selectedIsaacTask === "graspgen";
     document.querySelector<HTMLElement>("#graspVariationControls")!.hidden = !graspTest;
     policyEvaluationControls.hidden = selectedSimulationEngine === "mujoco" || graspTest || selectedIsaacTask === "rack_vision" || selectedIsaacTask === "rack_five" || selectedIsaacTask === "incubator" || isCellLabTask(selectedIsaacTask);
@@ -2932,6 +2987,7 @@ async function syncIsaacTaskSelection(): Promise<void> {
 
 function updateEngineUi(): void {
     updateIncubatorControls();
+    window.setTimeout(() => taskBoard?.refresh(), 0);
     simulationEngineSelect.value = selectedSimulationEngine;
     isaacTaskSelect.value = selectedIsaacTask;
     const usesMujoco = selectedSimulationEngine === "mujoco";

@@ -2960,3 +2960,83 @@ body.panel-open {
 @media (max-width: 760px) {
     .setup-button.icon-only { flex: 0 0 auto; }
 }
+
+/* Environments & tasks board (src/taskboard.ts) */
+.task-board {
+    margin: 22px 0 8px;
+    padding: 18px 20px 20px;
+    border: 1px solid #27272a;
+    border-radius: 16px;
+    background: rgba(18, 18, 22, 0.98);
+    scroll-margin-top: 16px;
+}
+.task-board-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.task-board-header h3 { margin: 0; font-size: 1.05rem; color: #f4f4f5; }
+.task-board-header p { margin: 4px 0 0; font-size: 0.8rem; color: #a1a1aa; }
+.task-board-toggle {
+    border: 1px solid #3f3f46; border-radius: 8px; background: #27272a; color: #d4d4d8;
+    width: 32px; height: 32px; cursor: pointer; font-size: 0.9rem;
+}
+.task-board-toggle:hover { border-color: rgba(118, 185, 0, 0.55); color: #a3e635; }
+.task-board-status { margin: 12px 0 0; padding: 8px 12px; border-radius: 9px; font-size: 0.82rem; }
+.task-board-status[hidden] { display: none; }
+.task-board-status.busy { color: #fde68a; background: rgba(120, 53, 15, 0.3); border: 1px solid rgba(250, 204, 21, 0.3); }
+.task-board-status.ok { color: #bef264; background: rgba(54, 83, 20, 0.3); border: 1px solid rgba(163, 230, 53, 0.3); }
+.task-board-status.error { color: #fca5a5; background: rgba(127, 29, 29, 0.3); border: 1px solid rgba(248, 113, 113, 0.35); }
+.task-board-rows { display: grid; gap: 10px; margin-top: 14px; }
+.task-board-rows[hidden] { display: none; }
+.task-row {
+    display: grid;
+    grid-template-columns: 190px minmax(0, 1fr);
+    gap: 14px;
+    align-items: stretch;
+    padding: 10px;
+    border-radius: 12px;
+    background: rgba(39, 39, 42, 0.35);
+}
+.task-row-head { display: flex; flex-direction: column; gap: 3px; padding: 4px 2px; }
+.task-row-head strong { color: #f4f4f5; font-size: 0.9rem; }
+.task-row-head span { color: #a3e635; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.task-row-head small { color: #71717a; font-size: 0.74rem; line-height: 1.35; }
+.task-row-tiles { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; }
+.task-tile {
+    position: relative;
+    flex: 0 0 190px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 11px;
+    border: 1px solid #3f3f46;
+    border-radius: 11px;
+    background: #1c1c21;
+    color: #e4e4e7;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s, transform 0.15s;
+}
+.task-tile:hover:not(:disabled) { border-color: rgba(163, 230, 53, 0.6); background: #23232a; transform: translateY(-1px); }
+.task-tile:disabled { opacity: 0.45; cursor: wait; }
+.task-tile strong { font-size: 0.86rem; color: #fafafa; }
+.task-tile-detail { font-size: 0.74rem; color: #a1a1aa; line-height: 1.3; flex: 1; }
+.task-tile-variant { font-size: 0.66rem; color: #93c5fd; padding-right: 16px; }
+.task-tile.variant { border-style: dashed; border-color: rgba(147, 197, 253, 0.35); }
+.task-tile-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
+.task-tile-foot em {
+    font-style: normal; font-size: 0.62rem; font-weight: 700; padding: 1px 6px; border-radius: 999px;
+    color: #d4d4d8; background: #2e2e35;
+}
+.task-tile-time { margin-left: auto; font-size: 0.68rem; color: #a1a1aa; white-space: nowrap; }
+.task-tile.active { border: 1px solid #a3e635; background: rgba(54, 83, 20, 0.28); }
+.task-tile.active .task-tile-time { color: #a3e635; font-weight: 700; }
+.task-tile.loading { border-color: #facc15; background: rgba(120, 53, 15, 0.25); }
+.task-tile.loading .task-tile-time { color: #fde68a; }
+.task-tile.loading::after {
+    content: ""; position: absolute; top: 10px; right: 10px; width: 12px; height: 12px;
+    border: 2px solid rgba(250, 204, 21, 0.3); border-top-color: #facc15; border-radius: 50%;
+    animation: task-spin 0.8s linear infinite;
+}
+@keyframes task-spin { to { transform: rotate(360deg); } }
+@media (max-width: 760px) {
+    .task-row { grid-template-columns: minmax(0, 1fr); }
+    .task-tile { flex-basis: 170px; }
+}
