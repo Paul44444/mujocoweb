@@ -2000,6 +2000,11 @@ loadObjectCodeButton.addEventListener("click", loadCurrentObjectCode);
 applyObjectCodeButton.addEventListener("click", applyObjectCode);
 
 type EditorTreeNode = {kind: "directory"; name: string; children: EditorTreeNode[]} | {kind: "file"; name: string; id: string};
+type TaskFile = {id: string; name: string; path: string; usedBy?: string[]};
+type TaskFiles = {engine: string; task: string; taskName: string; own: TaskFile[]; shared: TaskFile[]; engineFiles: TaskFile[]};
+// Files of the task loaded in the live simulation, to warn before saving a file other tasks use too.
+let editorTaskFiles: TaskFiles | null = null;
+let editorTaskKey = "";
 type EditorDocument = {id: string; name: string; description: string; content: string; sha256: string; revisions: string[]};
 type EditorLocation = {fileId: string; position: number};
 let editorFileId = "";
@@ -2425,28 +2430,97 @@ function renderEditorTree(nodes: EditorTreeNode[]): DocumentFragment {
             button.className = "editor-tree-file";
             button.textContent = node.name;
             button.dataset.fileId = node.id;
-            button.addEventListener("click", () => {
-                const previousLocation = currentEditorLocation();
-                if (previousLocation && previousLocation.fileId !== node.id) {
-                    editorBackHistory.push(previousLocation);
-                    editorForwardHistory.length = 0;
-                    updateEditorHistoryButtons();
-                }
-                editorFileId = node.id;
-                void loadEditorFile();
-            });
+            button.addEventListener("click", () => openEditorTreeFile(node.id));
             fragment.append(button);
         }
     }
     return fragment;
 }
 
+function openEditorTreeFile(fileId: string): void {
+    const previousLocation = currentEditorLocation();
+    if (previousLocation && previousLocation.fileId !== fileId) {
+        editorBackHistory.push(previousLocation);
+        editorForwardHistory.length = 0;
+        updateEditorHistoryButtons();
+    }
+    editorFileId = fileId;
+    void loadEditorFile();
+}
+
+function currentTaskKey(): string {
+    return `${selectedSimulationEngine}:${selectedSimulationEngine === "isaaclab" ? selectedIsaacTask : selectedTaskId}`;
+}
+
+function renderTaskFiles(files: TaskFiles): HTMLElement {
+    const box = document.createElement("section");
+    box.className = "editor-task-scope";
+    const head = document.createElement("div");
+    head.className = "editor-task-scope-head";
+    head.innerHTML = `<span>Loaded task</span><strong></strong>`;
+    head.querySelector("strong")!.textContent = files.taskName;
+    box.append(head);
+    const group = (title: string, hint: string, kind: string, items: TaskFile[]) => {
+        if (!items.length) return;
+        const wrap = document.createElement("div");
+        wrap.className = `editor-task-group ${kind}`;
+        const label = document.createElement("div");
+        label.className = "editor-task-group-label";
+        label.textContent = title;
+        label.dataset.tip = hint;
+        wrap.append(label);
+        for (const item of items) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "editor-tree-file";
+            button.dataset.fileId = item.id;
+            button.textContent = item.name;
+            if (item.usedBy?.length) {
+                const badge = document.createElement("em");
+                badge.textContent = `+${item.usedBy.length}`;
+                button.append(badge);
+                button.dataset.tip = `${item.path}\nAlso used by: ${item.usedBy.join(", ")}`;
+            } else {
+                button.dataset.tip = item.path;
+            }
+            button.addEventListener("click", () => openEditorTreeFile(item.id));
+            wrap.append(button);
+        }
+        box.append(wrap);
+    };
+    group("Only this task", "Changes here affect only this task.", "own", files.own);
+    group("Shared with other tasks", "Changes here also change the tasks listed on each file.", "shared", files.shared);
+    group(files.engine === "isaaclab" ? "Engine · all Isaac tasks" : "Engine · all MuJoCo tasks", "These files start and run every task of this engine.", "engine", files.engineFiles);
+    if (!files.own.length) {
+        const note = document.createElement("p");
+        note.className = "editor-task-note";
+        note.textContent = "This task has no files of its own yet; every file is shared.";
+        box.insertBefore(note, box.children[1] ?? null);
+    }
+    return box;
+}
+
 async function loadEditorTree(): Promise<void> {
     editorTreeReloadButton.disabled = true;
     editorTree.textContent = "Loading repository…";
     try {
-        const result = await editorRequest<{roots: EditorTreeNode[]}>("/tree");
-        editorTree.replaceChildren(renderEditorTree(result.roots));
+        editorTaskKey = currentTaskKey();
+        const task = editorTaskKey.split(":")[1];
+        const [result, files] = await Promise.all([
+            editorRequest<{roots: EditorTreeNode[]}>("/tree"),
+            editorRequest<TaskFiles>(`/task-files?task=${encodeURIComponent(task)}`).catch(() => null),
+        ]);
+        editorTaskFiles = files;
+        const all = document.createElement("details");
+        all.className = "editor-tree-all";
+        all.open = !files;
+        const summary = document.createElement("summary");
+        summary.textContent = "All files";
+        all.append(summary, renderEditorTree(result.roots));
+        editorTree.replaceChildren(...(files ? [renderTaskFiles(files)] : []), all);
+        document.querySelectorAll(".editor-tree-file").forEach((button) => {
+            button.classList.toggle("selected", (button as HTMLElement).dataset.fileId === editorFileId);
+        });
         editorTreeReloadButton.disabled = false;
     } catch (error) {
         editorTree.textContent = error instanceof Error ? error.message : "Could not load repository.";
@@ -2516,7 +2590,12 @@ async function moveEditorHistory(source: EditorLocation[], destination: EditorLo
 
 async function saveEditorFile(): Promise<void> {
     if (!editorRevision || !editorToken) return;
-    if (!window.confirm(`Save this source file and apply it to ${selectedSimulationEngine === "isaaclab" ? "Isaac Lab" : "the MuJoCo backend"}? The code will run with this computer's user permissions.`)) return;
+    const sharedFile = editorTaskFiles?.shared.find((file) => file.id === editorFileId);
+    const engineFile = editorTaskFiles?.engineFiles.find((file) => file.id === editorFileId);
+    const reach = sharedFile
+        ? `\n\nCareful: this file is shared. Saving also changes: ${sharedFile.usedBy?.join(", ")}.`
+        : engineFile ? "\n\nCareful: this is an engine file. Saving changes every task of this engine." : "";
+    if (!window.confirm(`Save this source file and apply it to ${selectedSimulationEngine === "isaaclab" ? "Isaac Lab" : "the MuJoCo backend"}? The code will run with this computer's user permissions.${reach}`)) return;
     editorSaveButton.disabled = true;
     editorStatus("Validating and saving…");
     try {
@@ -2873,6 +2952,7 @@ function validateConfiguration(): boolean {
 
 function applyConfiguration(): void {
     updateIncubatorControls();
+    if (!codeEditorPane.hidden && editorTaskKey && editorTaskKey !== currentTaskKey()) void loadEditorTree();
     window.setTimeout(() => taskBoard?.refresh(), 0);
     const graspTest = selectedSimulationEngine === "isaaclab" && selectedIsaacTask === "graspgen";
     document.querySelector<HTMLElement>("#graspVariationControls")!.hidden = !graspTest;
