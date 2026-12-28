@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { put } from "@vercel/blob";
-import { CHECKPOINT_NAME, HttpError, MAX_SAVED_PER_JOB, checkpointPath, readStore, savedCheckpoints, validJobToken } from "../_gpu.js";
+import { del, put } from "@vercel/blob";
+import { CHECKPOINT_NAME, HttpError, MAX_SAVED_PER_JOB, checkpointPath, metricsPath, readStore, savedCheckpoints, validJobToken } from "../_gpu.js";
 
 // The pod sends each finished checkpoint here, signed with its own job token,
 // so results survive after the GPU is freed. Raw bytes, at most 4 MB.
@@ -19,25 +19,44 @@ async function readBody(req: VercelRequest): Promise<Buffer> {
     return Buffer.concat(chunks);
 }
 
+/** Long runs keep an even spread of checkpoints, always with the first and the newest one. */
+async function thinOut(jobId: string): Promise<void> {
+    const saved = (await savedCheckpoints(jobId)).map((item) => ({ name: item.name, n: Number(item.name.match(/\d+/)?.[0] ?? -1) }));
+    while (saved.length > MAX_SAVED_PER_JOB) {
+        let drop = 1;
+        for (let index = 1; index < saved.length - 1; index++) {
+            if (saved[index + 1].n - saved[index - 1].n < saved[drop + 1].n - saved[drop - 1].n) drop = index;
+        }
+        await del(checkpointPath(jobId, saved[drop].name));
+        saved.splice(drop, 1);
+    }
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
     try {
         if (req.method !== "POST") throw new HttpError(405, "Use POST.");
         const podName = String(req.query.pod ?? "");
         const name = String(req.query.name ?? "");
-        if (!/^mjw-job-[0-9a-f]{12}$/.test(podName) || !CHECKPOINT_NAME.test(name)) throw new HttpError(400, "Invalid pod or file name.");
+        if (!/^mjw-job-[0-9a-f]{12}$/.test(podName) || (name !== "metrics.json" && !CHECKPOINT_NAME.test(name))) throw new HttpError(400, "Invalid pod or file name.");
         if (!validJobToken(podName, String(req.headers["x-job-token"] ?? ""))) throw new HttpError(401, "Unauthorized.");
         // A rented GPU runs several trainings; the agent names the run it uploads for.
         const run = String(req.query.run ?? "");
         const jobs = (await readStore()).jobs.filter((item) => item.podName === podName);
         const job = run ? jobs.find((item) => item.id === run) : jobs.find((item) => !item.session);
         if (!job) throw new HttpError(404, "Unknown job.");
-        const saved = await savedCheckpoints(job.id);
-        if (!saved.some((item) => item.name === name) && saved.length >= MAX_SAVED_PER_JOB) throw new HttpError(429, "Enough checkpoints saved for this job.");
         const body = await readBody(req);
+        if (name === "metrics.json") {
+            const metrics = JSON.parse(body.toString()) as unknown;
+            if (!Array.isArray(metrics)) throw new HttpError(400, "Bad metrics.");
+            await put(metricsPath(job.id), JSON.stringify(metrics), { access: "private", addRandomSuffix: false, allowOverwrite: true, contentType: "application/json" });
+            res.status(200).json({ ok: true });
+            return;
+        }
         if (body.length < 16) throw new HttpError(400, "Empty checkpoint.");
         await put(checkpointPath(job.id, name), body, {
             access: "private", addRandomSuffix: false, allowOverwrite: true, contentType: "application/octet-stream",
         });
+        await thinOut(job.id);
         res.status(200).json({ ok: true });
     } catch (error) {
         res.status(error instanceof HttpError ? error.status : 500).json({ detail: error instanceof Error ? error.message : "failed" });

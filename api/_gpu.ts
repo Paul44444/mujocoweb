@@ -266,6 +266,8 @@ export function checkpointPath(jobId: string, name: string): string {
     return `gpu/checkpoints/${jobId}/${name}`;
 }
 
+export const metricsPath = (jobId: string) => `gpu/metrics/${jobId}.json`;
+
 export async function savedCheckpoints(jobId: string): Promise<{ name: string; size: number }[]> {
     const result = await list({ prefix: `gpu/checkpoints/${jobId}/`, limit: 100 }).catch(() => null);
     if (!result) return [];
