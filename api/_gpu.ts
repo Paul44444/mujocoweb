@@ -28,22 +28,19 @@ export function send(res: VercelResponse, work: () => Promise<unknown>): Promise
 }
 
 // ---------------------------------------------------------------------------
-// Limits. Testing phase: only small, cheap RTX cards.
+// The same rules for everyone: every card, no roles, no price limit. Only the
+// monthly budget caps what the RunPod account can lose.
 
 export const LIMITS = {
     monthlyBudget: Number(process.env.GPU_MONTHLY_BUDGET ?? 10),
-    visitorBudget: Number(process.env.GPU_VISITOR_BUDGET ?? 5),
-    // Visitors only get small cards; the signed-in owner may also take bigger ones when the small ones are gone.
-    maxPricePerHour: Number(process.env.GPU_MAX_PRICE_PER_HOUR ?? 0.35),
-    ownerMaxPricePerHour: Number(process.env.GPU_OWNER_MAX_PRICE_PER_HOUR ?? 1.0),
     // Pulling the Isaac Lab image and starting Isaac Sim happen before the
     // training clock starts; this much extra time is allowed and budgeted.
     setupMinutes: 25,
     lingerSeconds: 180,
+    maxMinutes: 60, maxConcurrent: 2, maxIterations: 1500, envs: [16, 32, 64, 128, 256, 512],
     // A rented GPU is a session: it stays on for further trainings while the website is
     // open and frees itself after idleMinutes without use, or at sessionHours at the latest.
-    owner: { maxMinutes: 60, maxConcurrent: 2, maxIterations: 1500, envs: [16, 32, 64, 128, 256, 512], sessionHours: 8, idleMinutes: 20 },
-    visitor: { maxMinutes: 15, maxConcurrent: 1, maxIterations: 150, envs: [16, 32, 64, 128, 256], perDay: 3, sessionHours: 1, idleMinutes: 10 },
+    sessionHours: 8, idleMinutes: 20,
 };
 
 // Isaac Sim renders with RTX (ray-tracing) cores, so data-center cards without
@@ -58,7 +55,6 @@ export type GpuOffer = {
     price: number | null; // cheapest cloud that has a free card now
     stock: string | null; // NONE · LOW · MEDIUM · HIGH (best of both clouds)
     clouds: { cloud: Cloud; price: number; stock: string }[]; // free options, cheapest first
-    allowed: boolean; // free now and within this user's price limit
 };
 
 export const TASKS = [
@@ -102,7 +98,6 @@ type CatalogGpu = {
     price: { community: number; secure: number }; secure: boolean; community: boolean; availability?: string;
 };
 
-const SHOW_MAX_PRICE = 3;
 const STOCK_ORDER = ["NONE", "LOW", "MEDIUM", "HIGH"];
 
 async function catalog(cloud: Cloud): Promise<CatalogGpu[]> {
@@ -120,14 +115,13 @@ async function catalog(cloud: Cloud): Promise<CatalogGpu[]> {
 }
 
 // All cards Isaac Sim can use, with live stock per cloud. Cards with free stock come first.
-export async function gpuOffers(owner = false): Promise<GpuOffer[]> {
-    const limit = owner ? LIMITS.ownerMaxPricePerHour : LIMITS.maxPricePerHour;
+export async function gpuOffers(): Promise<GpuOffer[]> {
     const [community, secure] = await Promise.all([catalog("COMMUNITY"), catalog("SECURE")]);
     const offers = new Map<string, GpuOffer>();
     for (const [cloud, list] of [["COMMUNITY", community], ["SECURE", secure]] as const) {
         for (const gpu of list) {
             if (gpu.manufacturer !== "NVIDIA" || gpu.memory < 16 || NO_RTX.test(gpu.id)) continue;
-            const offer = offers.get(gpu.id) ?? { id: gpu.id, label: gpu.name, vram: gpu.memory, price: null, stock: "NONE", clouds: [], allowed: false };
+            const offer = offers.get(gpu.id) ?? { id: gpu.id, label: gpu.name, vram: gpu.memory, price: null, stock: "NONE", clouds: [] };
             const price = cloud === "COMMUNITY" ? gpu.price.community : gpu.price.secure;
             const offered = cloud === "COMMUNITY" ? gpu.community : gpu.secure;
             const stock = gpu.availability ?? "NONE";
@@ -143,12 +137,9 @@ export async function gpuOffers(owner = false): Promise<GpuOffer[]> {
     const result = [...offers.values()].map((offer) => {
         offer.clouds.sort((a, b) => a.price - b.price);
         offer.price = offer.clouds[0]?.price ?? null;
-        offer.allowed = offer.price !== null && offer.price <= limit;
         return offer;
-    // Busy cards only within the price range this user can rent; free cards up to SHOW_MAX_PRICE,
-    // so the list shows honestly what RunPod has right now, also above the user's limit.
-    }).filter((offer) => offer.price !== null ? offer.price <= SHOW_MAX_PRICE : listPrice(offer.id) <= Math.max(limit, LIMITS.maxPricePerHour));
-    return result.sort((a, b) => Number(b.allowed) - Number(a.allowed) || (a.price ?? listPrice(a.id)) - (b.price ?? listPrice(b.id)));
+    });
+    return result.sort((a, b) => Number(b.price !== null) - Number(a.price !== null) || (a.price ?? listPrice(a.id)) - (b.price ?? listPrice(b.id)));
 }
 
 export function gpuLabel(id: string): string {
@@ -298,7 +289,6 @@ export type Session = {
     podName: string;
     gpu: string;
     costPerHr: number;
-    role: "owner" | "visitor";
     client: string;
     createdAt: number;
     endedAt: number | null;
@@ -326,7 +316,6 @@ export type Job = {
     maxMinutes: number;
     gpu: string;
     costPerHr: number;
-    role: "owner" | "visitor";
     client: string;
     createdAt: number;
     endedAt: number | null;
@@ -447,56 +436,54 @@ export function monthSpending(store: Store, now = Date.now()) {
     const monthStart = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1);
     // Older pods ran one job each; newer pods are sessions whose runs cost nothing extra.
     const items = [
-        ...store.jobs.filter((job) => !job.session && job.createdAt >= monthStart).map((job) => ({ role: job.role, cost: jobCost(job, now) })),
-        ...store.sessions.filter((session) => session.createdAt >= monthStart).map((session) => ({ role: session.role, cost: sessionCost(session, now) })),
+        ...store.jobs.filter((job) => !job.session && job.createdAt >= monthStart).map((job) => ({ cost: jobCost(job, now) })),
+        ...store.sessions.filter((session) => session.createdAt >= monthStart).map((session) => ({ cost: sessionCost(session, now) })),
     ];
     const total = items.reduce((sum, item) => sum + item.cost, 0);
-    const visitors = items.filter((item) => item.role === "visitor").reduce((sum, item) => sum + item.cost, 0);
-    return { total, visitors };
+    return { total };
 }
 
-export function publicJob(job: Job, owner: boolean, req: VercelRequest) {
+export function publicJob(job: Job) {
     const now = Date.now();
     return {
         id: job.id, name: job.name, task: job.task, iterations: job.iterations, numEnvs: job.numEnvs,
-        maxMinutes: job.maxMinutes, gpu: job.gpu, costPerHr: job.costPerHr, role: job.role, session: job.session ?? null,
+        maxMinutes: job.maxMinutes, gpu: job.gpu, costPerHr: job.costPerHr, session: job.session ?? null,
         createdAt: job.createdAt, endedAt: job.endedAt, phase: job.phase, iteration: job.iteration,
         reward: job.reward, note: job.note, cost: jobCost(job, now),
         hardDeadline: job.session ? 0 : hardDeadline(job),
-        canControl: owner || job.client === clientHash(req),
     };
 }
 
-export function publicSession(session: Session, store: Store, owner: boolean, req: VercelRequest) {
+export function publicSession(session: Session, store: Store) {
     const now = Date.now();
     const runs = store.jobs.filter((job) => job.session === session.id);
     return {
-        id: session.id, gpu: session.gpu, costPerHr: session.costPerHr, role: session.role,
+        id: session.id, gpu: session.gpu, costPerHr: session.costPerHr,
         createdAt: session.createdAt, endedAt: session.endedAt, until: session.until, idleSeconds: session.idleSeconds,
         container: session.container, phase: session.phase, readyAt: session.readyAt, idleEnds: session.idleEnds,
         current: session.current, note: session.note, cost: sessionCost(session, now), now,
         queued: runs.filter((job) => job.phase === "queued" && !job.endedAt).map((job) => job.id),
         runs: runs.length,
-        canControl: owner || session.client === clientHash(req),
     };
 }
 
-export function mayControl(item: { client: string }, req: VercelRequest): boolean {
-    return isOwner(req) || item.client === clientHash(req);
+/** Only the browser that rented a GPU keeps it on; a stranger's open tab must not run up costs. */
+export function rentedBy(session: Session, req: VercelRequest): boolean {
+    return session.client === clientHash(req);
 }
 
 // ---------------------------------------------------------------------------
 // Renting a GPU (a session) and starting trainings on it
 
-function readRun(body: Record<string, unknown>, rules: typeof LIMITS.owner | typeof LIMITS.visitor) {
+function readRun(body: Record<string, unknown>) {
     const task = TASKS.find((candidate) => candidate.id === body.task);
     if (!task) throw new HttpError(400, "Unknown training task.");
     const iterations = Math.round(Number(body.iterations));
-    if (!(iterations >= 1 && iterations <= rules.maxIterations)) throw new HttpError(422, `Iterations must be between 1 and ${rules.maxIterations}.`);
+    if (!(iterations >= 1 && iterations <= LIMITS.maxIterations)) throw new HttpError(422, `Iterations must be between 1 and ${LIMITS.maxIterations}.`);
     const numEnvs = Number(body.numEnvs);
-    if (!rules.envs.includes(numEnvs)) throw new HttpError(422, `Parallel environments: ${rules.envs.join(", ")}.`);
+    if (!LIMITS.envs.includes(numEnvs)) throw new HttpError(422, `Parallel environments: ${LIMITS.envs.join(", ")}.`);
     const maxMinutes = Math.round(Number(body.maxMinutes));
-    if (!(maxMinutes >= 3 && maxMinutes <= rules.maxMinutes)) throw new HttpError(422, `Training time limit must be between 3 and ${rules.maxMinutes} minutes.`);
+    if (!(maxMinutes >= 3 && maxMinutes <= LIMITS.maxMinutes)) throw new HttpError(422, `Training time limit must be between 3 and ${LIMITS.maxMinutes} minutes.`);
     const name = String(body.name ?? "").trim().slice(0, 48) || `${task.label} ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
     return { task, iterations, numEnvs, maxMinutes, name };
 }
@@ -504,30 +491,19 @@ function readRun(body: Record<string, unknown>, rules: typeof LIMITS.owner | typ
 /** Rent a GPU that stays on for trainings. */
 export async function createSession(req: VercelRequest, store: Store): Promise<Session> {
     if (process.env.GPU_JOBS_DISABLED === "1") throw new HttpError(503, "Cloud GPU jobs are switched off.");
-    const owner = isOwner(req);
-    const rules = owner ? LIMITS.owner : LIMITS.visitor;
     const body = (req.body ?? {}) as Record<string, unknown>;
     const active = store.sessions.filter((session) => !session.endedAt);
     const client = clientHash(req);
-    if (owner) {
-        if (active.length >= LIMITS.owner.maxConcurrent) throw new HttpError(429, `At most ${LIMITS.owner.maxConcurrent} cloud GPUs can be rented at once.`);
-    } else {
-        if (active.some((session) => session.role === "visitor")) throw new HttpError(429, "A visitor GPU is already rented. Use it, or wait until it ends.");
-        const today = store.sessions.filter((session) => session.client === client && session.createdAt > Date.now() - 24 * 3600 * 1000);
-        if (today.length >= LIMITS.visitor.perDay) throw new HttpError(429, `Visitors can rent ${LIMITS.visitor.perDay} cloud GPUs per day.`);
-    }
+    if (active.length >= LIMITS.maxConcurrent) throw new HttpError(429, `${LIMITS.maxConcurrent} cloud GPUs are already running. Use one of them or give one back.`);
 
-    const offers = (await gpuOffers(owner)).filter((offer) => offer.allowed);
+    const offers = (await gpuOffers()).filter((offer) => offer.price !== null);
     const wanted = typeof body.gpu === "string" ? body.gpu : "auto";
-    // A chosen card (owner only) is tried in every cloud that has it free. "Automatic" tries the
-    // small cards from cheapest upward; bigger cards are only rented when picked explicitly.
-    const candidates = owner && wanted !== "auto"
-        ? offers.filter((offer) => offer.id === wanted)
-        : offers.filter((offer) => (offer.price ?? 99) <= LIMITS.maxPricePerHour);
+    // A chosen card is tried in every cloud that has it free; "auto" goes from the cheapest upward.
+    const candidates = wanted === "auto" ? offers : offers.filter((offer) => offer.id === wanted);
     if (!candidates.length) {
-        throw new HttpError(409, owner && wanted !== "auto"
-            ? "This card is not free right now. Pick one marked as free in the list."
-            : "No small card is free right now. Sign in as owner to pick a bigger one, or try again in a few minutes.");
+        throw new HttpError(409, wanted === "auto"
+            ? "RunPod has no suitable card free right now. Try again in a minute."
+            : "This card was just taken. Pick another free one.");
     }
 
     const spending = monthSpending(store);
@@ -538,12 +514,9 @@ export async function createSession(req: VercelRequest, store: Store): Promise<S
     for (const { offer, cloud, price } of attempts) {
         // The session may last as long as the remaining budget pays for, at most sessionHours.
         const remaining = LIMITS.monthlyBudget - spending.total;
-        const visitorRemaining = owner ? Infinity : LIMITS.visitorBudget - spending.visitors;
-        const hours = Math.min(rules.sessionHours, remaining / price, visitorRemaining / price);
+        const hours = Math.min(LIMITS.sessionHours, remaining / price);
         if (hours < 0.5) {
-            throw new HttpError(402, owner || remaining / price < 0.5
-                ? `The monthly budget of ${LIMITS.monthlyBudget} $ is almost used up (used ${spending.total.toFixed(2)} $).`
-                : "The visitor share of this month's GPU budget is used up.");
+            throw new HttpError(402, `The monthly budget of ${LIMITS.monthlyBudget} $ is almost used up (used ${spending.total.toFixed(2)} $).`);
         }
         try {
             const createdAt = Date.now();
@@ -551,7 +524,7 @@ export async function createSession(req: VercelRequest, store: Store): Promise<S
             const pod = await createPod(offer.id, cloud, podName, {
                 JOB_TOKEN: jobToken(podName),
                 JOB_SESSION_UNTIL: String(Math.floor(until / 1000)),
-                JOB_IDLE_SECONDS: String(rules.idleMinutes * 60),
+                JOB_IDLE_SECONDS: String(LIMITS.idleMinutes * 60),
                 JOB_UPLOAD_URL: `${PUBLIC_URL}/api/gpu/upload?pod=${podName}`,
                 ACCEPT_EULA: "Y",
                 PRIVACY_CONSENT: "Y",
@@ -559,8 +532,8 @@ export async function createSession(req: VercelRequest, store: Store): Promise<S
             }, new Date(until + 10 * 60000));
             const session: Session = {
                 id: pod.id, podName, gpu: pod.gpuLabel, costPerHr: pod.costPerHr || price,
-                role: owner ? "owner" : "visitor", client, createdAt, endedAt: null, until,
-                idleSeconds: rules.idleMinutes * 60, lastPing: createdAt, container: false, phase: "booting",
+                client, createdAt, endedAt: null, until,
+                idleSeconds: LIMITS.idleMinutes * 60, lastPing: createdAt, container: false, phase: "booting",
                 readyAt: null, idleEnds: null, current: null, note: null,
             };
             store.sessions.unshift(session);
@@ -575,15 +548,12 @@ export async function createSession(req: VercelRequest, store: Store): Promise<S
 
 /** Queue a training on a rented GPU (renting one first when no session is given). */
 export async function createJob(req: VercelRequest, store: Store): Promise<Job> {
-    const owner = isOwner(req);
-    const rules = owner ? LIMITS.owner : LIMITS.visitor;
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const run = readRun(body, rules);
+    const run = readRun(body);
     let session: Session;
     if (typeof body.session === "string" && body.session) {
         const found = store.sessions.find((candidate) => candidate.id === body.session);
         if (!found || found.endedAt) throw new HttpError(410, "This rented GPU has ended. Pick another one.");
-        if (!mayControl(found, req)) throw new HttpError(403, "This GPU was rented by someone else.");
         session = found;
     } else {
         session = await createSession(req, store);
@@ -593,7 +563,7 @@ export async function createJob(req: VercelRequest, store: Store): Promise<Job> 
     const job: Job = {
         id: `${session.id}-${crypto.randomBytes(3).toString("hex")}`, podName: session.podName, session: session.id, dispatched: false,
         seed: Math.floor(Math.random() * 1e6), name: run.name, task: run.task.id, iterations: run.iterations, numEnvs: run.numEnvs,
-        maxMinutes: run.maxMinutes, gpu: session.gpu, costPerHr: session.costPerHr, role: owner ? "owner" : "visitor",
+        maxMinutes: run.maxMinutes, gpu: session.gpu, costPerHr: session.costPerHr,
         client: clientHash(req), createdAt: Date.now(), endedAt: null, phase: "queued", iteration: 0, reward: null, note: null,
     };
     store.jobs.unshift(job);

@@ -2,26 +2,25 @@
 // their progress, stop them and keep an eye on the spending. Everything talks
 // to the Vercel functions under /api/gpu, so it works without the home PC.
 
-type Gpu = { id: string; label: string; vram: number; price: number | null; stock: string | null; allowed: boolean; clouds: { cloud: string; price: number; stock: string }[] };
+type Gpu = { id: string; label: string; vram: number; price: number | null; stock: string | null; clouds: { cloud: string; price: number; stock: string }[] };
 type Task = { id: string; label: string; detail: string };
 type Job = {
     id: string; name: string; task: string; iterations: number; numEnvs: number; maxMinutes: number;
-    gpu: string; costPerHr: number; role: "owner" | "visitor"; createdAt: number; endedAt: number | null;
+    gpu: string; costPerHr: number; createdAt: number; endedAt: number | null;
     phase: string; iteration: number; reward: number | null; note: string | null; cost: number;
-    hardDeadline: number; canControl: boolean; session: string | null;
+    hardDeadline: number; session: string | null;
 };
 /** A rented GPU that stays on for one training after another. */
 type Session = {
-    id: string; gpu: string; costPerHr: number; role: "owner" | "visitor"; createdAt: number; endedAt: number | null;
+    id: string; gpu: string; costPerHr: number; createdAt: number; endedAt: number | null;
     until: number; idleSeconds: number; container: boolean; phase: string; readyAt: number | null; idleEnds: number | null;
-    current: string | null; note: string | null; cost: number; now: number; queued: string[]; runs: number; canControl: boolean;
+    current: string | null; note: string | null; cost: number; now: number; queued: string[]; runs: number;
 };
 type Overview = {
-    role: "owner" | "visitor";
-    limits: { autoMaxPrice?: number; maxPrice?: number; maxMinutes: number; maxConcurrent: number; maxIterations: number; envs: number[]; monthlyBudget: number; visitorBudget: number; setupMinutes: number; perDay?: number };
+    limits: { idleMinutes: number; maxMinutes: number; maxConcurrent: number; maxIterations: number; envs: number[]; monthlyBudget: number; setupMinutes: number };
     tasks: Task[]; gpus: Gpu[];
-    budget: { spent: number; visitors: number; remaining: number };
-    account: { balance?: number; spendPerHour: number };
+    budget: { spent: number; remaining: number };
+    account: { spendPerHour: number };
     jobs: Job[]; sessions: Session[]; configured: boolean;
 };
 type Metric = { iteration: number; reward_mean: number; seconds: number; fps: number };
@@ -98,9 +97,9 @@ export async function cloudJobDetail(id: string): Promise<{ live: Live | null; s
 
 /** What the unified training form needs from the RunPod side. */
 export type CloudAdapter = {
-    role: "owner" | "visitor"; configured: boolean; jobs: Job[];
+    configured: boolean; jobs: Job[];
     tasks: string[]; envs: number[]; maxIterations: number; maxMinutes: number; setupMinutes: number;
-    sessions: Session[]; maxSessions: number; idleMinutes: number; maxPrice: number; autoMaxPrice: number;
+    sessions: Session[]; maxSessions: number; idleMinutes: number;
     gpuOptions(): HTMLElement[];
     costHint(gpu: string, minutes: number): string;
     rent(gpu: string): Promise<Session>;
@@ -125,33 +124,14 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
     const eyebrow = el("span", "panel-eyebrow", "This PC · RunPod cloud GPUs");
     heading.append(eyebrow, el("strong", "", "Training"));
     const headerActions = el("div", "cloud-header-actions");
-    const roleBadge = el("span", "cloud-role");
-    const signInButton = el("button", "secondary-button", "Owner sign-in");
-    signInButton.type = "button";
     const closeButton = el("button", "secondary-button", "Close");
     closeButton.type = "button";
-    headerActions.append(roleBadge, signInButton, closeButton);
+    headerActions.append(closeButton);
     header.append(heading, headerActions);
-
-    const signInForm = el("form", "cloud-signin");
-    signInForm.hidden = true;
-    const passwordInput = el("input");
-    passwordInput.type = "password";
-    passwordInput.placeholder = "Environment Builder password";
-    passwordInput.autocomplete = "current-password";
-    const signInSubmit = el("button", "apply-button", "Sign in");
-    signInForm.append(passwordInput, signInSubmit);
-    const signInStatus = el("p", "cloud-signin-status");
-    signInStatus.hidden = true;
-    function showSignIn(text: string, kind: "ok" | "error" | "busy"): void {
-        signInStatus.textContent = text;
-        signInStatus.className = `cloud-signin-status ${kind}`;
-        signInStatus.hidden = false;
-    }
 
     const budget = el("section", "cloud-budget");
     const intro = el("p", "training-safety",
-        "Trains on a small rented NVIDIA RTX card instead of the home PC. Each job gets its own GPU, has a hard time limit and frees the card itself when it ends. Costs are charged from the moment the card is rented, including the few minutes needed to download Isaac Lab.");
+        "Trains on a rented NVIDIA RTX card instead of the home PC. The card stays on for further trainings while the website is open and frees itself when unused. Costs are charged from the moment the card is rented, including the few minutes needed to download Isaac Lab.");
 
     const form = el("form", "training-controls cloud-form");
     const field = (label: string, input: HTMLElement, hint = "") => {
@@ -205,9 +185,9 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
         const cloudDetails = el("details", "cloud-part");
         cloudDetails.append(el("summary", "", "RunPod details: budget, job logs, GPU load and costs"), budget, intro, message, jobsHeading, jobsTable, detail);
         form.hidden = true;
-        panel.append(header, signInForm, signInStatus, progress.element, cloudDetails, form);
+        panel.append(header, progress.element, cloudDetails, form);
     } else {
-        panel.append(header, signInForm, signInStatus, budget, intro, form, message, jobsHeading, jobsTable, detail);
+        panel.append(header, budget, intro, form, message, jobsHeading, jobsTable, detail);
     }
 
     let overview: Overview | null = null;
@@ -220,11 +200,8 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
 
     function selectedGpuPrice(gpuId = gpuSelect.value): number | null {
         if (!overview) return null;
-        const allowed = overview.gpus.filter((gpu) => gpu.allowed);
-        const autoMax = overview.limits.autoMaxPrice ?? 0.35;
-        const chosen = gpuId === "auto"
-            ? allowed.filter((gpu) => (gpu.price ?? 99) <= autoMax).sort((a, b) => (a.price ?? 99) - (b.price ?? 99))[0]
-            : allowed.find((gpu) => gpu.id === gpuId);
+        const free = overview.gpus.filter((gpu) => gpu.price !== null).sort((a, b) => a.price! - b.price!);
+        const chosen = gpuId === "auto" ? free[0] : free.find((gpu) => gpu.id === gpuId);
         return chosen?.price ?? null;
     }
 
@@ -232,7 +209,7 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
         const price = selectedGpuPrice(gpuId);
         const setup = overview?.limits.setupMinutes ?? 25;
         return price === null
-            ? (gpuId === "auto" ? "No small card is free right now — pick a free card from the list (owner) or try again soon." : "This card is not free right now.")
+            ? (gpuId === "auto" ? "RunPod has no suitable card free right now — try again in a minute." : "This card is not free right now.")
             : `≈ ${price.toFixed(2)} $/h · at most ≈ ${dollars(price * (minutes + setup + 3) / 60)} for this job (incl. up to ${setup} min setup)`;
     }
     function updateCostHint(): void {
@@ -240,9 +217,8 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
     }
     function publishAdapter(data: Overview): void {
         progress?.setCloud({
-            role: data.role, configured: data.configured, jobs: data.jobs, sessions: data.sessions ?? [],
-            maxSessions: data.limits.maxConcurrent, idleMinutes: (data.limits as { idleMinutes?: number }).idleMinutes ?? 20,
-            maxPrice: data.limits.maxPrice ?? 0.35, autoMaxPrice: data.limits.autoMaxPrice ?? 0.35,
+            configured: data.configured, jobs: data.jobs, sessions: data.sessions ?? [],
+            maxSessions: data.limits.maxConcurrent, idleMinutes: data.limits.idleMinutes,
             tasks: data.tasks.map((task) => task.id), envs: data.limits.envs,
             maxIterations: data.limits.maxIterations, maxMinutes: data.limits.maxMinutes, setupMinutes: data.limits.setupMinutes,
             gpuOptions: () => [...gpuSelect.children].map((child) => child.cloneNode(true) as HTMLElement),
@@ -279,32 +255,26 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
         }));
         if (keepTask) taskSelect.value = keepTask;
         const keepGpu = gpuSelect.value || "auto";
-        const autoMax = data.limits.autoMaxPrice ?? 0.35;
-        const freeSmall = data.gpus.filter((gpu) => gpu.allowed && (gpu.price ?? 99) <= autoMax).length;
+        const freeCards = data.gpus.filter((gpu) => gpu.price !== null).sort((a, b) => a.price! - b.price!);
         const options: HTMLElement[] = [];
-        const auto = el("option", "", `Cheapest free small card (automatic · ${freeSmall} type${freeSmall === 1 ? "" : "s"} free now)`);
+        const auto = el("option", "", freeCards.length ? `Cheapest free card · now ${freeCards[0].label} · ${freeCards[0].price!.toFixed(2)} $/h` : "Cheapest free card");
         auto.value = "auto";
-        auto.dataset.state = freeSmall ? "free" : "busy";
-        auto.dataset.count = String(freeSmall);
+        auto.disabled = !freeCards.length;
         options.push(auto);
         const stockWord: Record<string, string> = { LOW: "few free", MEDIUM: "free", HIGH: "many free" };
         const free = el("optgroup") as HTMLOptGroupElement;
-        free.label = data.role === "owner" ? "Free now" : "Free now (sign in as owner to choose)";
+        free.label = "Free now";
         const busy = el("optgroup") as HTMLOptGroupElement;
         busy.label = "Not free right now";
-        const expensive = el("optgroup") as HTMLOptGroupElement;
-        expensive.label = "Free, but above your price limit";
         for (const gpu of data.gpus) {
             const cloudNote = gpu.clouds.length ? ` · ${gpu.clouds.map((c) => c.cloud === "SECURE" ? "data center" : "community").join(" + ")}` : "";
             const priceText = gpu.price === null ? "—" : `${gpu.price.toFixed(2)} $/h`;
             const option = el("option", "", `${gpu.label} · ${gpu.vram} GB · ${priceText}${gpu.price !== null ? ` · ${stockWord[gpu.stock ?? ""] ?? ""}${cloudNote}` : ""}`);
             option.value = gpu.id;
-            option.disabled = !gpu.allowed || data.role !== "owner";
-            option.dataset.state = gpu.allowed ? "free" : gpu.price === null ? "busy" : "limit";
-            option.dataset.price = gpu.price === null ? "" : String(gpu.price);
-            (gpu.allowed ? free : gpu.price === null ? busy : expensive).append(option);
+            option.disabled = gpu.price === null;
+            (gpu.price === null ? busy : free).append(option);
         }
-        for (const group of [free, expensive, busy]) if (group.children.length) options.push(group);
+        for (const group of [free, busy]) if (group.children.length) options.push(group);
         gpuSelect.replaceChildren(...options);
         const selectable = [...gpuSelect.querySelectorAll("option")].some((option) => option.value === keepGpu && !option.disabled);
         gpuSelect.value = selectable ? keepGpu : "auto";
@@ -319,8 +289,6 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
         minutesInput.max = String(data.limits.maxMinutes);
         if (Number(minutesInput.value) > data.limits.maxMinutes) minutesInput.value = String(data.limits.maxMinutes);
         if (Number(iterationsInput.value) > data.limits.maxIterations) iterationsInput.value = String(data.limits.maxIterations);
-        gpuLabel.querySelector("small")?.remove();
-        if (data.role !== "owner") gpuLabel.append(el("small", "", "Visitors always get the cheapest free card."));
         updateCostHint();
     }
 
@@ -339,13 +307,8 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
             facts.append(item);
         };
         fact("This month", `${dollars(data.budget.spent)} of ${data.limits.monthlyBudget} $`);
-        fact("Visitors", `${dollars(data.budget.visitors)} of ${data.limits.visitorBudget} $`);
         fact("Spending now", `${data.account.spendPerHour.toFixed(2)} $/h`);
-        if (data.account.balance !== undefined) fact("RunPod balance", dollars(data.account.balance));
         budget.append(facts, bar);
-        roleBadge.textContent = data.role === "owner" ? "Owner" : "Visitor";
-        roleBadge.className = `cloud-role ${data.role}`;
-        signInButton.textContent = data.role === "owner" ? "Sign out" : "Owner sign-in";
     }
 
     function renderJobs(data: Overview): void {
@@ -361,7 +324,7 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
             const row = el("div", `cloud-job${job.id === selected ? " selected" : ""}`);
             const name = el("button", "cloud-job-name", job.name);
             name.type = "button";
-            name.title = `${job.task} · ${job.numEnvs} envs · ${job.role}`;
+            name.title = `${job.task} · ${job.numEnvs} envs`;
             name.addEventListener("click", () => select(job.id));
             const phase = job.id === selected ? phaseOf(job, live) : (job.endedAt ? job.phase : job.phase === "starting" ? "booting" : job.phase);
             const status = el("span", `cloud-phase ${phase}`, PHASE_LABEL[phase] ?? phase);
@@ -372,7 +335,7 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
             const runtime = el("span", "", duration((job.endedAt ?? Date.now()) - job.createdAt));
             const cost = el("span", "", dollars(job.cost));
             const actions = el("span", "cloud-job-actions");
-            if (!job.endedAt && job.canControl) {
+            if (!job.endedAt) {
                 const stop = el("button", "training-cancel-button", "Stop");
                 stop.type = "button";
                 stop.title = "Free the GPU now";
@@ -485,7 +448,7 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
             files.append(links);
             detail.append(files);
         }
-        if (!job.endedAt && job.canControl) {
+        if (!job.endedAt) {
             const actions = el("div", "cloud-form-actions");
             const stop = el("button", "secondary-button", "Stop training, keep results a few minutes");
             stop.type = "button";
@@ -507,7 +470,6 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
     async function refreshOverview(): Promise<void> {
         try {
             overview = await api<Overview>(`overview${document.visibilityState === "visible" ? "?ping=1" : ""}`);
-            if (overview.role !== "owner" && token()) localStorage.removeItem(TOKEN_KEY);
             renderBudget(overview);
             if (!busy) renderForm(overview);
             renderJobs(overview);
@@ -521,7 +483,7 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
     // Keep-alive: a rented GPU stays on while this page is open and visible, even with the
     // training panel collapsed or scrolled away; it frees itself some minutes after the page closes.
     window.setInterval(() => {
-        if (document.visibilityState !== "visible" || !overview?.sessions?.some((session) => !session.endedAt && session.canControl)) return;
+        if (document.visibilityState !== "visible" || !overview?.sessions?.some((session) => !session.endedAt)) return;
         void api<Overview>("overview?lite=1&ping=1").then((data) => {
             if (!overview) return;
             overview = { ...overview, sessions: data.sessions, jobs: data.jobs, budget: data.budget };
@@ -597,46 +559,6 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
         } finally {
             busy = false;
             startButton.disabled = false;
-        }
-    });
-
-    signInButton.addEventListener("click", () => {
-        if (overview?.role === "owner") {
-            localStorage.removeItem(TOKEN_KEY);
-            showSignIn("Signed out. You are a visitor now.", "ok");
-            void refreshOverview();
-            return;
-        }
-        signInForm.hidden = !signInForm.hidden;
-        signInStatus.hidden = true;
-        if (!signInForm.hidden) passwordInput.focus();
-    });
-    signInForm.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        if (!passwordInput.value) {
-            showSignIn("Please enter the password.", "error");
-            return;
-        }
-        signInSubmit.disabled = true;
-        showSignIn("Checking password…", "busy");
-        try {
-            const result = await api<{ token: string }>("login", { method: "POST", body: JSON.stringify({ password: passwordInput.value }) });
-            localStorage.setItem(TOKEN_KEY, result.token);
-            passwordInput.value = "";
-            await refreshOverview();
-            if (overview?.role === "owner") {
-                signInForm.hidden = true;
-                showSignIn("✓ Signed in as owner. This browser stays signed in for a year.", "ok");
-                window.setTimeout(() => { if (signInStatus.classList.contains("ok")) signInStatus.hidden = true; }, 8000);
-            } else {
-                showSignIn("The password was accepted, but the server did not confirm the owner role. Please try again.", "error");
-            }
-        } catch (error) {
-            const text = error instanceof Error ? error.message : "Sign-in failed.";
-            showSignIn(`✗ ${text}`, "error");
-            passwordInput.select();
-        } finally {
-            signInSubmit.disabled = false;
         }
     });
 

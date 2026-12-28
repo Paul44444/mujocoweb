@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { FINAL_PHASES, HttpError, agent, endSession, findJob, isOwner, mayControl, publicJob, readStore, send, terminatePod, writeStore } from "../_gpu.js";
+import { FINAL_PHASES, HttpError, agent, endSession, findJob, publicJob, readStore, send, terminatePod, writeStore } from "../_gpu.js";
 
 // {session}: give a rented GPU back (its last checkpoints are saved first).
 // {id, mode "stop"}: end one training; a rented GPU stays on for the next one.
@@ -11,7 +11,6 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
         if (typeof req.body?.session === "string") {
             const session = store.sessions.find((item) => item.id === req.body.session);
             if (!session) throw new HttpError(404, "Rented GPU not found.");
-            if (!mayControl(session, req)) throw new HttpError(403, "Only the owner or whoever rented this GPU can end it.");
             if (!session.endedAt) {
                 await endSession(session);
                 await writeStore(store);
@@ -19,8 +18,7 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
             return { ok: true };
         }
         const job = findJob(store.jobs, req.body?.id);
-        if (!mayControl(job, req)) throw new HttpError(403, "Only the owner or whoever started this job can stop it.");
-        if (job.endedAt) return { job: publicJob(job, isOwner(req), req) };
+        if (job.endedAt) return { job: publicJob(job) };
         if (job.session) {
             const response = job.dispatched ? await agent(job, `/cancel?run=${encodeURIComponent(job.id)}`, { method: "POST" }) : null;
             if (!job.dispatched || job.phase === "queued") {
@@ -43,6 +41,6 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
             }
         }
         await writeStore(store);
-        return { job: publicJob(job, isOwner(req), req) };
+        return { job: publicJob(job) };
     });
 }

@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { FINAL_PHASES, LIMITS, agent, dispatch, findJob, isOwner, publicJob, readStore, savedCheckpoints, send, terminatePod, writeStore } from "../_gpu.js";
+import { FINAL_PHASES, LIMITS, agent, dispatch, findJob, publicJob, readStore, savedCheckpoints, send, terminatePod, writeStore } from "../_gpu.js";
 
 type AgentStatus = {
     phase: string; finished_at: number | null; reason: string | null; terminate_error?: string | null;
@@ -44,6 +44,6 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
         }
         if (dirty) await writeStore(store);
         const saved = await savedCheckpoints(job.id);
-        return { job: publicJob(job, isOwner(req), req), live, saved };
+        return { job: publicJob(job), live, saved };
     });
 }
