@@ -3,6 +3,8 @@
 // Clicking a tile loads it into the live simulation panel; the board shows the
 // expected loading time (measured last time on this browser, else a default).
 
+import {isaacTasks, onIsaacTasks} from "./isaactasks";
+
 export type TileRef = {engine: "isaaclab" | "mujoco"; task: string};
 
 type Tile = TileRef & {
@@ -15,54 +17,19 @@ type Tile = TileRef & {
 
 type Row = {name: string; engine: string; description: string; tiles: Tile[]};
 
-const ROWS: Row[] = [
-    {
-        name: "Franka · Cube table",
-        engine: "NVIDIA Isaac Lab",
-        description: "Franka arm lifting a cube on a plain table.",
-        tiles: [
-            {engine: "isaaclab", task: "state", title: "Cube Lift · State", detail: "PPO policy with exact object state", estimateSec: 8, tags: ["PPO"]},
-            {engine: "isaaclab", task: "vision", title: "Cube Lift · Vision", detail: "Stereo RGB pose estimate instead of state", basedOn: "Cube Lift · State", estimateSec: 8, tags: ["Vision"]},
-        ],
-    },
-    {
-        name: "Franka · Labware bench",
-        engine: "NVIDIA Isaac Lab",
-        description: "Test tube and twelve-hole rack on the lab table.",
-        tiles: [
-            {engine: "isaaclab", task: "labware_lift", title: "Stage 1 · Lift test tube", detail: "Reach, grasp and raise", estimateSec: 8, tags: ["PPO"]},
-            {engine: "isaaclab", task: "graspgen", title: "GraspGenX tube pick", detail: "Pretrained grasp generator + IK", basedOn: "Stage 1 · Lift test tube", estimateSec: 8, tags: ["Pretrained"]},
-            {engine: "isaaclab", task: "labware", title: "Stage 2 · Place in rack", detail: "Lift and place into the rack", basedOn: "Stage 1 · Lift test tube", estimateSec: 8, tags: ["PPO"]},
-            {engine: "isaaclab", task: "rack_insert", title: "Upright tube → rack hole", detail: "Exact rack mesh with real holes", estimateSec: 8, tags: ["IK", "PPO"]},
-            {engine: "isaaclab", task: "rack_vision", title: "Vision · Tube → rack", detail: "RGB-D markers, no truth pose", basedOn: "Upright tube → rack hole", estimateSec: 8, tags: ["Vision", "IK"]},
-        ],
-    },
-    {
-        name: "Franka · Rack + incubator",
-        engine: "NVIDIA Isaac Lab",
-        description: "Five-tube rack next to an articulated CO₂ incubator.",
-        tiles: [
-            {engine: "isaaclab", task: "rack_five", title: "Five tubes + incubator", detail: "Scene preview with physical door", estimateSec: 8, tags: ["Preview"]},
-            {engine: "isaaclab", task: "incubator", title: "Rack → incubator", detail: "Tube into the incubator, door closes", basedOn: "Five tubes + incubator", estimateSec: 8, tags: ["IK"]},
-        ],
-    },
-    {
-        name: "Cell culture laboratory",
-        engine: "NVIDIA Isaac Lab",
-        description: "Full laboratory with furniture and equipment.",
-        tiles: [
-            {engine: "isaaclab", task: "cell_lab", title: "Cube lift in the lab", detail: "Physical-contact IK cube lift", estimateSec: 15, tags: ["IK"]},
-            {engine: "isaaclab", task: "cell_lab_incubator", title: "Tube → incubator", detail: "Rack tube into the two-door incubator", basedOn: "Cube lift in the lab", estimateSec: 15, tags: ["IK"]},
-        ],
-    },
-    {
-        name: "Classic control · quick training",
-        engine: "NVIDIA Isaac Lab",
-        description: "Learns in about a minute on the home GPU — for trying the training panel.",
-        tiles: [
-            {engine: "isaaclab", task: "cartpole", title: "Cart-pole balance", detail: "Keep the pole upright by moving the cart", estimateSec: 8, tags: ["PPO", "~1 min training"]},
-        ],
-    },
+/** Isaac rows come from the backend's task catalog; only the MuJoCo row is fixed. */
+function boardRows(): Row[] {
+    const rows = new Map<string, Row>();
+    for (const task of isaacTasks()) {
+        const row = rows.get(task.row) ?? {name: task.row, engine: "NVIDIA Isaac Lab", description: "", tiles: []};
+        if (task.row_detail) row.description = task.row_detail;
+        row.tiles.push({engine: "isaaclab", task: task.id, title: task.title, detail: task.detail, basedOn: task.based_on, estimateSec: task.seconds ?? 8, tags: task.tags});
+        rows.set(task.row, row);
+    }
+    return [...rows.values(), ...MUJOCO_ROWS];
+}
+
+const MUJOCO_ROWS: Row[] = [
     {
         name: "Adroit hand",
         engine: "MuJoCo · DAPG",
@@ -196,7 +163,7 @@ export function initTaskBoard(options: {
 
     function render(): void {
         const active = options.getActive();
-        rowsEl.innerHTML = ROWS.map((row) => `
+        rowsEl.innerHTML = boardRows().map((row) => `
           <section class="task-row">
             <div class="task-row-head"><strong>${escapeHtml(row.name)}</strong><span>${escapeHtml(row.engine)}</span><small>${escapeHtml(row.description)}</small></div>
             <div class="task-row-tiles">
@@ -240,7 +207,7 @@ export function initTaskBoard(options: {
         }
         const button = (event.target as Element).closest<HTMLButtonElement>(".task-tile");
         if (!button || loading) return;
-        const tile = ROWS.flatMap((r) => r.tiles).find((t) => t.engine === button.dataset.engine && t.task === button.dataset.task);
+        const tile = boardRows().flatMap((r) => r.tiles).find((t) => t.engine === button.dataset.engine && t.task === button.dataset.task);
         if (!tile) return;
         if (options.isActiveSame(tile)) {
             message = {text: `${tile.title} is already loaded.`, kind: "ok"};
@@ -269,12 +236,13 @@ export function initTaskBoard(options: {
     });
 
     render();
+    onIsaacTasks(() => { if (!loading) render(); });
     void loadThumbs();
     return {
         refresh: () => { if (!loading) render(); },
         // True when the owner is signed in and this task has no picture yet (asked once per page visit).
         needsThumbnail: (tile) => thumbsLoaded && !!ownerToken() && !thumbs[keyOf(tile)] && !attempted.has(keyOf(tile))
-            && ROWS.some((row) => row.tiles.some((t) => keyOf(t) === keyOf(tile))),
+            && boardRows().some((row) => row.tiles.some((t) => keyOf(t) === keyOf(tile))),
         saveThumbnail,
     };
 }

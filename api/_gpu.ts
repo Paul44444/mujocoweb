@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { get, list, put } from "@vercel/blob";
+import { del, get, list, put } from "@vercel/blob";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 // Cloud GPU jobs: rent a small RunPod GPU, run the same Isaac Lab trainer the
@@ -57,15 +57,9 @@ export type GpuOffer = {
     clouds: { cloud: Cloud; price: number; stock: string }[]; // free options, cheapest first
 };
 
-export const TASKS = [
-    { id: "state", label: "Franka lifts a cube", detail: "Isaac Lab · RSL-RL PPO · state observations (neural policy)" },
-    { id: "vision", label: "Vision-based cube lift", detail: "Isaac Lab · RSL-RL PPO · cube position with simulated camera noise" },
-    { id: "cartpole", label: "Cart-pole balance (quick)", detail: "Isaac Lab · RSL-RL PPO · learns in about a minute once Isaac has started" },
-    // Lab tasks: their meshes live in the backend repo the pod downloads, so they run anywhere.
-    { id: "labware_lift", label: "Test tube lift", detail: "Isaac Lab · RSL-RL PPO · Franka lifts a test tube from the rack" },
-    { id: "labware", label: "Labware placement", detail: "Isaac Lab · RSL-RL PPO · Franka places a test tube into the rack" },
-    { id: "rack_insert", label: "Upright tube rack insert", detail: "Isaac Lab · RSL-RL PPO · Franka inserts an upright tube" },
-];
+// There is no list of tasks here: the pod's code knows its tasks (task_catalog.py), and a task
+// that is new on the home PC sends its files along as a signed bundle.
+const TASK_ID = /^[a-z][a-z0-9_]{0,47}$/;
 
 const IMAGE = process.env.GPU_IMAGE ?? "nvcr.io/nvidia/isaac-lab:2.2.0";
 const CODE_REPO = "Paul44444/mujocoweb_backend";
@@ -308,6 +302,7 @@ export type Job = {
     id: string; // RunPod pod id (older single-run pods) or `<pod id>-<suffix>` for a run in a session
     podName: string;
     session?: string; // pod id of the session that runs it
+    bundle?: string; // signed files of a task that is new on the home PC, waiting in the store
     dispatched?: boolean; // handed to the pod's agent
     seed?: number;
     name: string;
@@ -477,16 +472,34 @@ export function rentedBy(session: Session, req: VercelRequest): boolean {
 // Renting a GPU (a session) and starting trainings on it
 
 function readRun(body: Record<string, unknown>) {
-    const task = TASKS.find((candidate) => candidate.id === body.task);
-    if (!task) throw new HttpError(400, "Unknown training task.");
+    const task = String(body.task ?? "");
+    if (!TASK_ID.test(task)) throw new HttpError(400, "Unknown training task.");
     const iterations = Math.round(Number(body.iterations));
     if (!(iterations >= 1 && iterations <= LIMITS.maxIterations)) throw new HttpError(422, `Iterations must be between 1 and ${LIMITS.maxIterations}.`);
     const numEnvs = Number(body.numEnvs);
     if (!LIMITS.envs.includes(numEnvs)) throw new HttpError(422, `Parallel environments: ${LIMITS.envs.join(", ")}.`);
     const maxMinutes = Math.round(Number(body.maxMinutes));
     if (!(maxMinutes >= 3 && maxMinutes <= LIMITS.maxMinutes)) throw new HttpError(422, `Training time limit must be between 3 and ${LIMITS.maxMinutes} minutes.`);
-    const name = String(body.name ?? "").trim().slice(0, 48) || `${task.label} ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
+    const name = String(body.name ?? "").trim().slice(0, 48) || `${task} ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
     return { task, iterations, numEnvs, maxMinutes, name };
+}
+
+const bundlePath = (name: string) => `gpu/bundles/${name}.json`;
+
+/** Accept task files only with the home PC's signature: nobody else may run code on a rented GPU. */
+async function storeBundle(task: string, value: unknown): Promise<string> {
+    const { payload, signature } = (value ?? {}) as { payload?: unknown; signature?: unknown };
+    if (typeof payload !== "string" || typeof signature !== "string") throw new HttpError(400, "Bad task files.");
+    const key = crypto.createHmac("sha256", process.env.RUNPOD_API_KEY ?? "").update("mujocoweb-task-bundle").digest();
+    const expected = crypto.createHmac("sha256", key).update(payload).digest("hex");
+    if (!process.env.RUNPOD_API_KEY || expected.length !== signature.length || !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) {
+        throw new HttpError(403, "These task files were not signed by the home PC.");
+    }
+    const content = JSON.parse(payload) as { task: string; files: Record<string, string>; created: number };
+    if (content.task !== task || content.created * 1000 < Date.now() - 3600_000) throw new HttpError(400, "These task files are outdated. Start the training again.");
+    const name = crypto.randomBytes(12).toString("hex");
+    await put(bundlePath(name), JSON.stringify(content.files), { access: "private", addRandomSuffix: false, contentType: "application/json" });
+    return name;
 }
 
 /** Rent a GPU that stays on for trainings. */
@@ -551,6 +564,7 @@ export async function createSession(req: VercelRequest, store: Store): Promise<S
 export async function createJob(req: VercelRequest, store: Store): Promise<Job> {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const run = readRun(body);
+    const bundle = body.bundle ? await storeBundle(run.task, body.bundle) : undefined;
     let session: Session;
     if (typeof body.session === "string" && body.session) {
         const found = store.sessions.find((candidate) => candidate.id === body.session);
@@ -563,7 +577,7 @@ export async function createJob(req: VercelRequest, store: Store): Promise<Job> 
     if (busy.length >= 3) throw new HttpError(429, "Three trainings are already waiting on this GPU.");
     const job: Job = {
         id: `${session.id}-${crypto.randomBytes(3).toString("hex")}`, podName: session.podName, session: session.id, dispatched: false,
-        seed: Math.floor(Math.random() * 1e6), name: run.name, task: run.task.id, iterations: run.iterations, numEnvs: run.numEnvs,
+        seed: Math.floor(Math.random() * 1e6), name: run.name, task: run.task, bundle, iterations: run.iterations, numEnvs: run.numEnvs,
         maxMinutes: run.maxMinutes, gpu: session.gpu, costPerHr: session.costPerHr,
         client: clientHash(req), createdAt: Date.now(), endedAt: null, phase: "queued", iteration: 0, reward: null, note: null,
     };
@@ -598,12 +612,24 @@ export async function dispatch(store: Store, session: Session, ping = false): Pr
     if (JSON.stringify([session.phase, session.readyAt, session.current, session.idleEnds, session.note]) !== before) changed = true;
     if (live.phase === "ending" || live.phase === "failed") return changed;
     for (const job of store.jobs.filter((item) => item.session === session.id && !item.dispatched && !item.endedAt).reverse()) {
+        let files: Record<string, string> | undefined;
+        if (job.bundle) {
+            const stored = await get(bundlePath(job.bundle), { access: "private", useCache: false }).catch(() => null);
+            if (!stored || stored.statusCode !== 200) break;
+            files = JSON.parse(await new Response(stored.stream).text()) as Record<string, string>;
+        }
         const sent = await agent(session, "/run", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: job.id, task: job.task, iterations: job.iterations, num_envs: job.numEnvs, seed: job.seed ?? 1, max_seconds: job.maxMinutes * 60, name: job.name }),
+            body: JSON.stringify({ id: job.id, task: job.task, iterations: job.iterations, num_envs: job.numEnvs, seed: job.seed ?? 1, max_seconds: job.maxMinutes * 60, name: job.name, files }),
         });
+        if (sent?.status === 400) { // e.g. a GPU rented before this kind of task existed
+            Object.assign(job, { phase: "failed", endedAt: now, note: "This GPU could not take the task. Give it back and rent a new one." });
+            changed = true;
+            continue;
+        }
         if (!sent?.ok) break;
+        if (job.bundle) await del(bundlePath(job.bundle)).catch(() => undefined);
         job.dispatched = true;
         changed = true;
     }

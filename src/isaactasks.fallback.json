@@ -1,0 +1,174 @@
+[
+ {
+  "id": "state",
+  "title": "Cube Lift · State",
+  "name": "State-based Cube Lift",
+  "detail": "PPO policy with exact object state",
+  "row": "Franka · Cube table",
+  "row_detail": "Franka arm lifting a cube on a plain table.",
+  "tags": [
+   "PPO"
+  ],
+  "trainable": true,
+  "iterations": 300,
+  "envs": 256
+ },
+ {
+  "id": "vision",
+  "title": "Cube Lift · Vision",
+  "name": "Vision-based Cube Lift",
+  "detail": "Stereo RGB pose estimate instead of state",
+  "row": "Franka · Cube table",
+  "based_on": "Cube Lift · State",
+  "tags": [
+   "Vision"
+  ],
+  "trainable": true,
+  "iterations": 300,
+  "envs": 128
+ },
+ {
+  "id": "labware_lift",
+  "title": "Stage 1 · Lift test tube",
+  "name": "Test Tube Lift",
+  "detail": "Reach, grasp and raise",
+  "row": "Franka · Labware bench",
+  "row_detail": "Test tube and twelve-hole rack on the lab table.",
+  "tags": [
+   "PPO"
+  ],
+  "trainable": true,
+  "iterations": 300,
+  "envs": 256
+ },
+ {
+  "id": "graspgen",
+  "title": "GraspGenX tube pick",
+  "name": "GraspGenX · Pretrained Tube Pick",
+  "detail": "Pretrained grasp generator + IK",
+  "row": "Franka · Labware bench",
+  "based_on": "Stage 1 · Lift test tube",
+  "tags": [
+   "Pretrained"
+  ],
+  "trainable": false,
+  "iterations": 300,
+  "envs": 256
+ },
+ {
+  "id": "labware",
+  "title": "Stage 2 · Place in rack",
+  "name": "Stage 2: Labware Placement",
+  "detail": "Lift and place into the rack",
+  "row": "Franka · Labware bench",
+  "based_on": "Stage 1 · Lift test tube",
+  "tags": [
+   "PPO"
+  ],
+  "trainable": true,
+  "iterations": 300,
+  "envs": 256
+ },
+ {
+  "id": "rack_insert",
+  "title": "Upright tube → rack hole",
+  "name": "Upright Tube → Rack Hole",
+  "detail": "Exact rack mesh with real holes",
+  "row": "Franka · Labware bench",
+  "tags": [
+   "IK",
+   "PPO"
+  ],
+  "trainable": true,
+  "iterations": 300,
+  "envs": 256
+ },
+ {
+  "id": "rack_vision",
+  "title": "Vision · Tube → rack",
+  "name": "Vision · Tube → Rack",
+  "detail": "RGB-D markers, no truth pose",
+  "row": "Franka · Labware bench",
+  "based_on": "Upright tube → rack hole",
+  "tags": [
+   "Vision",
+   "IK"
+  ],
+  "trainable": false,
+  "iterations": 300,
+  "envs": 256
+ },
+ {
+  "id": "rack_five",
+  "title": "Five tubes + incubator",
+  "name": "Five Tubes + Incubator",
+  "detail": "Scene preview with physical door",
+  "row": "Franka · Rack + incubator",
+  "row_detail": "Five-tube rack next to an articulated CO₂ incubator.",
+  "tags": [
+   "Preview"
+  ],
+  "trainable": false,
+  "iterations": 300,
+  "envs": 256
+ },
+ {
+  "id": "incubator",
+  "title": "Rack → incubator",
+  "name": "Rack → Incubator",
+  "detail": "Tube into the incubator, door closes",
+  "row": "Franka · Rack + incubator",
+  "based_on": "Five tubes + incubator",
+  "tags": [
+   "IK"
+  ],
+  "trainable": false,
+  "iterations": 300,
+  "envs": 256
+ },
+ {
+  "id": "cell_lab",
+  "title": "Cube lift in the lab",
+  "name": "Cell culture laboratory",
+  "detail": "Physical-contact IK cube lift",
+  "row": "Cell culture laboratory",
+  "row_detail": "Full laboratory with furniture and equipment.",
+  "tags": [
+   "IK"
+  ],
+  "seconds": 15,
+  "trainable": false,
+  "iterations": 300,
+  "envs": 256
+ },
+ {
+  "id": "cell_lab_incubator",
+  "title": "Tube → incubator",
+  "name": "Cell culture lab · Tube → Incubator",
+  "detail": "Rack tube into the two-door incubator",
+  "row": "Cell culture laboratory",
+  "based_on": "Cube lift in the lab",
+  "tags": [
+   "IK"
+  ],
+  "seconds": 15,
+  "trainable": false,
+  "iterations": 300,
+  "envs": 256
+ },
+ {
+  "id": "cartpole",
+  "title": "Cart-pole balance",
+  "name": "Cart-pole · quick training demo",
+  "detail": "Keep the pole upright by moving the cart",
+  "row": "Classic control · quick training",
+  "row_detail": "Learns in about a minute on the home GPU — for trying the training panel.",
+  "tags": [
+   "PPO",
+   "~1 min training"
+  ],
+  "trainable": true,
+  "iterations": 60,
+  "envs": 2048
+ }
+]

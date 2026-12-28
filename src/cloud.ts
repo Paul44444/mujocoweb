@@ -2,8 +2,9 @@
 // their progress, stop them and keep an eye on the spending. Everything talks
 // to the Vercel functions under /api/gpu, so it works without the home PC.
 
+import { isaacTasks } from "./isaactasks";
+
 type Gpu = { id: string; label: string; vram: number; price: number | null; stock: string | null; clouds: { cloud: string; price: number; stock: string }[] };
-type Task = { id: string; label: string; detail: string };
 type Job = {
     id: string; name: string; task: string; iterations: number; numEnvs: number; maxMinutes: number;
     gpu: string; costPerHr: number; createdAt: number; endedAt: number | null;
@@ -18,7 +19,7 @@ type Session = {
 };
 type Overview = {
     limits: { idleMinutes: number; maxMinutes: number; maxConcurrent: number; maxIterations: number; envs: number[]; monthlyBudget: number; setupMinutes: number };
-    tasks: Task[]; gpus: Gpu[];
+    gpus: Gpu[];
     budget: { spent: number; remaining: number };
     account: { spendPerHour: number };
     jobs: Job[]; sessions: Session[]; configured: boolean;
@@ -98,13 +99,13 @@ export async function cloudJobDetail(id: string): Promise<{ live: Live | null; s
 /** What the unified training form needs from the RunPod side. */
 export type CloudAdapter = {
     configured: boolean; jobs: Job[];
-    tasks: string[]; envs: number[]; maxIterations: number; maxMinutes: number; setupMinutes: number;
+    envs: number[]; maxIterations: number; maxMinutes: number; setupMinutes: number;
     sessions: Session[]; maxSessions: number; idleMinutes: number;
     gpuOptions(): HTMLElement[];
     costHint(gpu: string, minutes: number): string;
     rent(gpu: string): Promise<Session>;
     endSession(id: string): Promise<void>;
-    start(params: { task: string; session: string; iterations: number; numEnvs: number; maxMinutes: number; name: string }): Promise<Job>;
+    start(params: { task: string; session: string; iterations: number; numEnvs: number; maxMinutes: number; name: string; bundle?: unknown }): Promise<Job>;
     cancel(id: string): Promise<void>;
     refresh(): Promise<void>;
 };
@@ -219,7 +220,7 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
         progress?.setCloud({
             configured: data.configured, jobs: data.jobs, sessions: data.sessions ?? [],
             maxSessions: data.limits.maxConcurrent, idleMinutes: data.limits.idleMinutes,
-            tasks: data.tasks.map((task) => task.id), envs: data.limits.envs,
+            envs: data.limits.envs,
             maxIterations: data.limits.maxIterations, maxMinutes: data.limits.maxMinutes, setupMinutes: data.limits.setupMinutes,
             gpuOptions: () => [...gpuSelect.children].map((child) => child.cloneNode(true) as HTMLElement),
             costHint: costText,
@@ -248,8 +249,8 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
 
     function renderForm(data: Overview): void {
         const keepTask = taskSelect.value;
-        taskSelect.replaceChildren(...data.tasks.map((task) => {
-            const option = el("option", "", `${task.label} — ${task.detail}`);
+        taskSelect.replaceChildren(...isaacTasks().filter((task) => task.trainable).map((task) => {
+            const option = el("option", "", `${task.name} — ${task.detail}`);
             option.value = task.id;
             return option;
         }));

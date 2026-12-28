@@ -3,6 +3,7 @@
 // checkpoints drawn on the curve. A local checkpoint plays in the live simulation
 // with one click.
 
+import { isaacTasks, onIsaacTasks } from "./isaactasks";
 import type { CloudAdapter, CloudJob, CloudSession } from "./cloud";
 
 type CloudDetail = { live: { metrics: { iteration: number; reward_mean: number }[]; checkpoints: string[] } | null; saved?: { name: string }[] };
@@ -38,14 +39,7 @@ type Series = {
 const COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05"];
 const MAX_COMPARE = COLORS.length;
 const LIVE = new Set(["starting", "training", "paused", "booting", "isaac", "behavior_cloning"]);
-const LOCAL_TASKS: { id: string; iterations: number; envs: number }[] = [
-    { id: "cartpole", iterations: 60, envs: 2048 },
-    { id: "state", iterations: 300, envs: 256 },
-    { id: "vision", iterations: 300, envs: 128 },
-    { id: "labware_lift", iterations: 300, envs: 256 },
-    { id: "labware", iterations: 300, envs: 256 },
-    { id: "rack_insert", iterations: 300, envs: 256 },
-];
+const trainableTasks = () => isaacTasks().filter((task) => task.trainable);
 const ENV_CHOICES = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -103,7 +97,12 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     const start = el("form", "tp-start");
     const startTask = el("select", "tp-select");
     startTask.setAttribute("aria-label", "Task to train");
-    for (const task of LOCAL_TASKS) startTask.append(new Option(deps.taskName(task.id), task.id));
+    function fillTasks(): void {
+        const keep = startTask.value;
+        startTask.replaceChildren(...trainableTasks().map((task) => new Option(task.name, task.id)));
+        if (keep && trainableTasks().some((task) => task.id === keep)) startTask.value = keep;
+    }
+    fillTasks();
     const startIterations = el("input", "tp-number");
     startIterations.type = "number";
     startIterations.min = "1";
@@ -530,7 +529,6 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     let untrainable: string | null = null; // the selected task cannot be trained here (reason)
     function renderTargets(force = false): void {
         if (!force && targetList.contains(document.activeElement)) return; // never rebuild under the keyboard
-        const cloudTask = cloud?.tasks.includes(startTask.value) ?? false;
         type Item = { value: string; text: string; free: boolean };
         const gpus: Item[] = [];
         for (const child of cloud?.gpuOptions() ?? []) {
@@ -539,7 +537,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             }
         }
         const mine = (cloud?.sessions ?? []).filter((item) => !item.endedAt);
-        if (!targetValue.startsWith("session:") || !mine.some((item) => `session:${item.id}` === targetValue) || !cloudTask) targetValue = "local";
+        if (!targetValue.startsWith("session:") || !mine.some((item) => `session:${item.id}` === targetValue)) targetValue = "local";
         const items: HTMLElement[] = [];
         const heading = (text: string) => items.push(el("div", "tp-picker-heading", text));
         const note = (text: string) => items.push(el("div", "tp-picker-note", text));
@@ -562,10 +560,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         heading("RunPod cloud GPU · rented per minute");
         if (!cloud) note("Loading the live GPU list…");
         else if (!cloud.configured) note("RunPod is not configured on this site.");
-        else if (!cloudTask) {
-            const names = cloud.tasks.map((id) => deps.taskName(id).split(" · ")[0]).join(", ");
-            note(`"${deps.taskName(startTask.value).split(" · ")[0]}" cannot be trained on RunPod yet. In the cloud: ${names}.`);
-        } else {
+        else {
             for (const item of mine) option(`session:${item.id}`, `${item.gpu} · ${sessionState(item)} · ${item.costPerHr.toFixed(2)} $/h`, true, "rented");
             if (mine.length < cloud.maxSessions) {
                 note(`${mine.length ? "Rent another one: " : ""}The first start takes about 5–10 min (renting and loading Isaac). Then the GPU stays on while you work and trainings start like on this PC. It turns itself off ${cloud.idleMinutes} min after you stop using the site.`);
@@ -639,7 +634,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     });
     function syncStartDefaults(): void {
         renderTargets();
-        const task = LOCAL_TASKS.find((item) => item.id === startTask.value) ?? LOCAL_TASKS[0];
+        const task = trainableTasks().find((item) => item.id === startTask.value) ?? trainableTasks()[0];
         const session = targetSession();
         minutesLabel.hidden = session === null;
         startButton.disabled = untrainable !== null;
@@ -648,7 +643,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             return;
         }
         const keepEnvs = startEnvs.value;
-        const choices = session !== null && cloud ? cloud.envs : task.id === "cartpole" ? ENV_CHOICES : ENV_CHOICES.filter((value) => value <= 512);
+        const choices = session !== null && cloud ? cloud.envs : ENV_CHOICES;
         startEnvs.replaceChildren(...choices.map((value) => new Option(String(value), String(value))));
         startEnvs.value = choices.includes(Number(keepEnvs)) ? keepEnvs : String(choices.includes(task.envs) ? task.envs : choices.at(-1));
         if (session !== null && cloud) {
@@ -667,12 +662,12 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         }
     }
     function setDefaultIterations(): void {
-        const task = LOCAL_TASKS.find((item) => item.id === startTask.value) ?? LOCAL_TASKS[0];
+        const task = trainableTasks().find((item) => item.id === startTask.value) ?? trainableTasks()[0];
         startIterations.value = String(task.iterations);
     }
     startTask.addEventListener("change", () => { untrainable = null; setDefaultIterations(); syncStartDefaults(); });
     startMinutes.addEventListener("input", syncStartDefaults);
-    const currentTrainable = LOCAL_TASKS.find((item) => item.id === deps.currentTask());
+    const currentTrainable = trainableTasks().find((item) => item.id === deps.currentTask());
     startTask.value = currentTrainable?.id ?? "cartpole";
     setDefaultIterations();
     syncStartDefaults();
@@ -766,6 +761,16 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         if (checked.size >= MAX_COMPARE) checked.delete(checked.keys().next().value!); // drop the oldest comparison
         check(key);
     }
+    /** New or changed files of a task, so a rented GPU trains exactly what is on the home PC. */
+    async function taskBundle(task: string): Promise<unknown> {
+        try {
+            return (await deps.request<{ bundle: unknown }>(`/tasks/${task}/bundle`)).bundle ?? undefined;
+        } catch (error) {
+            // Home PC off: the GPU uses the published version of the task.
+            if (error instanceof TypeError || (error instanceof Error && /^Training request failed/.test(error.message))) return undefined;
+            throw error;
+        }
+    }
     start.addEventListener("submit", (event) => {
         event.preventDefault();
         const session = targetSession();
@@ -785,8 +790,8 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 follow(`local:${run.id}`, task);
                 return refreshLocal();
             })
-            : cloud!.start({ task, session: session.id, iterations: Number(startIterations.value) || 50, numEnvs: Number(startEnvs.value),
-                maxMinutes: Number(startMinutes.value) || 15, name }).then((job) => {
+            : taskBundle(task).then((bundle) => cloud!.start({ task, session: session.id, iterations: Number(startIterations.value) || 50,
+                numEnvs: Number(startEnvs.value), maxMinutes: Number(startMinutes.value) || 15, name, bundle })).then((job) => {
                 message.textContent = job.phase === "queued" && !(session.phase === "ready")
                     ? `Queued on ${job.gpu}: it starts by itself as soon as the GPU is ready.`
                     : `Training sent to ${job.gpu} — the curve appears after the first iterations.`;
@@ -814,6 +819,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         });
     }
 
+    onIsaacTasks(() => { fillTasks(); syncStartDefaults(); render(); });
     void refreshLocal();
     return {
         element: root,
@@ -828,10 +834,10 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         refresh(): void { void refreshLocal(); },
         setTask(engine: string, task: string): void {
             // Follows the task chosen in "Environments & tasks" / the simulation.
-            const trainable = engine === "isaaclab" && LOCAL_TASKS.some((item) => item.id === task);
+            const trainable = engine === "isaaclab" && trainableTasks().some((item) => item.id === task);
             untrainable = engine !== "isaaclab"
                 ? "MuJoCo tasks are trained in the Policy training panel (toolbar)."
-                : trainable ? null : `${deps.taskName(task)} is playback-only (scripted or reference controller) — there is no training objective for it yet.`;
+                : trainable ? null : `${deps.taskName(task)} is controlled by a script, not by learning, so there is nothing to train.`;
             if (trainable && startTask.value !== task) {
                 startTask.value = task;
                 setDefaultIterations();

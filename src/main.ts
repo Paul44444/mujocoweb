@@ -9,6 +9,7 @@ import {initBuilder} from "./builder";
 import {cloudJobDetail, initCloud} from "./cloud";
 import {initTrainingProgress} from "./trainingprogress";
 import {icon, initTooltips} from "./icons";
+import {isaacTask, isaacTasks, onIsaacTasks, setIsaacTasks} from "./isaactasks";
 import {frameToThumbnail, initTaskBoard, type TileRef} from "./taskboard";
 
 initializeAnalytics();
@@ -120,20 +121,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
               <option value="isaaclab">NVIDIA Isaac Lab</option>
               <option value="mujoco">MuJoCo · DAPG</option>
             </select>
-            <select id="isaacTaskSelect" class="engine-select" aria-label="Isaac Lab task">
-              <option value="state">Cube Lift · State</option>
-              <option value="vision">Cube Lift · Vision</option>
-              <option value="labware_lift">Stage 1 · Lift Test Tube</option>
-              <option value="graspgen">GraspGenX · Pretrained Tube Pick</option>
-              <option value="labware">Stage 2 · Place in Rack</option>
-              <option value="rack_insert">New · Upright Tube → Rack Hole</option>
-              <option value="rack_vision">Vision · Tube → Rack · RGB-D markers</option>
-              <option value="rack_five">Labware · Five Tubes + Incubator</option>
-              <option value="incubator">Labware · Rack → Incubator</option>
-              <option value="cell_lab">Cell culture laboratory · Cube Lift</option>
-              <option value="cell_lab_incubator">Cell culture laboratory · Tube → Incubator</option>
-              <option value="cartpole">Cart-pole · quick training demo (~1 min)</option>
-            </select>
+            <select id="isaacTaskSelect" class="engine-select" aria-label="Isaac Lab task"></select>
             <button id="sceneAccountButton" class="setup-button" type="button" aria-controls="sceneAccountPanel" aria-expanded="false">
               <span aria-hidden="true">◎</span><span id="sceneAccountLabel">User: Guest</span>
             </button>
@@ -969,12 +957,11 @@ let pinchDistance: number | null = null;
 let cameraGestureMoved = false;
 let suppressSimulationClick = false;
 type SimulationEngine = "isaaclab" | "mujoco";
-type IsaacTask = "state" | "vision" | "labware_lift" | "labware" | "graspgen" | "rack_insert" | "rack_vision" | "rack_five" | "incubator" | "cell_lab" | "cell_lab_incubator" | "cartpole";
-const ISAAC_TASK_IDS: readonly IsaacTask[] = ["state", "vision", "labware_lift", "labware", "graspgen", "rack_insert", "rack_vision", "rack_five", "incubator", "cell_lab", "cell_lab_incubator", "cartpole"];
+type IsaacTask = string; // an id from the backend's task catalog
 function isIsaacTask(value: unknown): value is IsaacTask {
-    return typeof value === "string" && (ISAAC_TASK_IDS as readonly string[]).includes(value);
+    return isaacTask(value) !== undefined;
 }
-function isCellLabTask(task: unknown): task is "cell_lab" | "cell_lab_incubator" {
+function isCellLabTask(task: unknown): boolean {
     return task === "cell_lab" || task === "cell_lab_incubator";
 }
 let cellLabInspectionReady = false;
@@ -983,18 +970,7 @@ let selectedSimulationEngine: SimulationEngine = "isaaclab";
 let selectedIsaacTask: IsaacTask = "state";
 
 function isaacTaskName(task: IsaacTask): string {
-    if (task === "cartpole") return "Cart-pole · quick training demo";
-    if (task === "cell_lab_incubator") return "Cell culture lab · Tube → Incubator";
-    if (task === "cell_lab") return "Cell culture laboratory";
-    if (task === "incubator") return "Rack → Incubator";
-    if (task === "rack_five") return "Five Tubes + Incubator";
-    if (task === "rack_vision") return "Vision · Tube → Rack";
-    if (task === "rack_insert") return "Upright Tube → Rack Hole";
-    if (task === "vision") return "Vision-based Cube Lift";
-    if (task === "labware_lift") return "Test Tube Lift";
-    if (task === "graspgen") return "GraspGenX · Pretrained Tube Pick";
-    if (task === "labware") return "Stage 2: Labware Placement";
-    return "State-based Cube Lift";
+    return isaacTask(task)?.name ?? task;
 }
 
 const defaultConfiguration = {
@@ -1090,7 +1066,7 @@ let trainingControlPending = false;
 
 function renderTrainingControls(): void {
     const paused = activeTrainingRun?.status.status === "paused";
-    trainingStartButton.disabled = trainingControlPending || activeTrainingRun !== null || (selectedSimulationEngine === "isaaclab" && (selectedIsaacTask === "graspgen" || selectedIsaacTask === "rack_vision" || selectedIsaacTask === "rack_five" || selectedIsaacTask === "incubator" || isCellLabTask(selectedIsaacTask)));
+    trainingStartButton.disabled = trainingControlPending || activeTrainingRun !== null || (selectedSimulationEngine === "isaaclab" && !isaacTask(selectedIsaacTask)?.trainable);
     trainingStopButton.disabled = trainingControlPending || activeTrainingRun === null;
     trainingCancelButton.disabled = trainingControlPending || activeTrainingRun === null;
     trainingStopButton.textContent = paused ? "Continue" : "Pause";
@@ -1599,6 +1575,8 @@ function updateTrainingUi(): void {
                 ? "Trains a separate first-stage task: reach, grasp, and lift the test tube. Placement and cube checkpoints remain untouched."
             : selectedIsaacTask === "labware"
                 ? "Trains the separate Franka test-tube placement task with parallel GPU environments. Cube checkpoints and environments remain untouched."
+                : selectedIsaacTask !== "state"
+                ? `${isaacTaskName(selectedIsaacTask)}: ${isaacTask(selectedIsaacTask)?.detail ?? ""}`
                 : "Runs the official Franka Cube Lift trainer headlessly on the GPU. Checkpoints are isolated from the live viewer and Vision policies."
         : "Fine-tunes a private copy of the stable Relocate checkpoint. The reference checkpoint is never overwritten.";
     trainingTrajectoriesLabel.hidden = usesIsaac;
@@ -3016,6 +2994,8 @@ function applyConfiguration(): void {
                 ? "NVIDIA Isaac Lab · Franka Test Tube Lift · Reach, grasp and raise"
             : selectedIsaacTask === "labware"
                 ? "NVIDIA Isaac Lab · Franka Labware Placement · Test tube and rack"
+                : selectedIsaacTask !== "state"
+                ? `NVIDIA Isaac Lab · ${isaacTaskName(selectedIsaacTask)}`
                 : "NVIDIA Isaac Lab · Franka Cube Lift · GPU PhysX + RTX"
         : `${task.name} · ${policyFile}`;
     if (selectedSimulationEngine === "mujoco" && generatedObject && selectedTaskId === "relocate") {
@@ -3042,6 +3022,8 @@ function applyConfiguration(): void {
                 ? "Test Tube Lift · reach, grasp and raise the tube at least 7 cm"
             : selectedIsaacTask === "labware"
                 ? "Labware task · grasp the test tube and place it upright in the rack slot"
+                : selectedIsaacTask !== "state"
+                ? isaacTask(selectedIsaacTask)?.detail ?? ""
                 : "Isaac Lab GPU preview · state-based Franka Cube Lift"
         : task.interactive
             ? "Click on the simulation window to set target positions for the robotic hand"
@@ -3099,7 +3081,8 @@ async function syncIsaacTaskSelection(): Promise<void> {
     if (selectedSimulationEngine !== "isaaclab" || isaacTaskSelect.disabled) return;
     try {
         const result = await trainingRequest<{task?: IsaacTask}>("/isaac-task");
-        const backendTask: IsaacTask = isIsaacTask(result.task) ? result.task : "state";
+        if (!isIsaacTask(result.task)) return; // brand new: the task list is about to arrive
+        const backendTask = result.task;
         if (backendTask === selectedIsaacTask) return;
         selectedIsaacTask = backendTask;
         isaacTaskSelect.value = backendTask;
@@ -3597,7 +3580,7 @@ function stopDemoRecording(): void {
 
 function isaacScenePayload(): SceneAsset[] {
     const supported = new Set(["box", "sphere", "cylinder", "kuka_allegro"]);
-    const hideDefaultCube = selectedIsaacTask === "labware_lift" || selectedIsaacTask === "labware" || selectedIsaacTask === "graspgen" || selectedIsaacTask === "rack_insert" || selectedIsaacTask === "rack_vision" || selectedIsaacTask === "rack_five" || selectedIsaacTask === "incubator" || isCellLabTask(selectedIsaacTask);
+    const hideDefaultCube = selectedIsaacTask !== "state" && selectedIsaacTask !== "vision";
     return sceneAssets
         .filter((asset) => supported.has(asset.asset) && !(hideDefaultCube && asset.id === "training-cube"))
         .map((asset) => {
@@ -4326,6 +4309,25 @@ document.querySelector<HTMLButtonElement>("#cellLabOverviewButton")!.addEventLis
 document.querySelector<HTMLButtonElement>("#cellLabWorkbenchButton")!.addEventListener("click", () => sendSimulationCommand({type: "camera_reset", view: "workbench"}));
 document.querySelector<HTMLButtonElement>("#cellLabInspectButton")!.addEventListener("click", () => sendSimulationCommand({type: "incubator_inspect", open: !cellLabInspectionOpen}));
 resetCameraButton.addEventListener("click", () => sendSimulationCommand({type: "camera_reset"}));
+function fillIsaacTaskSelect(): void {
+    isaacTaskSelect.replaceChildren(...isaacTasks().map((task) => new Option(task.name, task.id)));
+    isaacTaskSelect.value = selectedIsaacTask;
+}
+/** Tasks appear here as soon as their file exists on the home PC. */
+async function refreshIsaacTasks(): Promise<void> {
+    if (document.visibilityState !== "visible") return;
+    try {
+        setIsaacTasks((await trainingRequest<{tasks: unknown}>("/tasks")).tasks);
+    } catch { /* home PC off: the last known list stays */ }
+}
+fillIsaacTaskSelect();
+onIsaacTasks(() => {
+    fillIsaacTaskSelect();
+    if (selectedSimulationEngine === "isaaclab") void syncIsaacTaskSelection();
+});
+void refreshIsaacTasks();
+window.setInterval(() => void refreshIsaacTasks(), 30_000);
+document.addEventListener("visibilitychange", () => void refreshIsaacTasks());
 isaacTaskSelect.addEventListener("change", () => {
     const value = isaacTaskSelect.value;
     const task: IsaacTask = isIsaacTask(value) ? value : "state";
