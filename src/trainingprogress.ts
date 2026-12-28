@@ -111,8 +111,20 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     startIterations.setAttribute("aria-label", "Iterations");
     const startEnvs = el("select", "tp-select");
     startEnvs.setAttribute("aria-label", "Parallel environments");
-    const startTarget = el("select", "tp-select tp-target");
-    startTarget.setAttribute("aria-label", "Where to train");
+    // "Where" is a custom menu, not a native <select>: an open native list
+    // swallows page scrolling, and the RunPod part needs notes and a fold.
+    const startTarget = el("div", "tp-picker");
+    const targetButton = el("button", "tp-select tp-picker-button");
+    targetButton.type = "button";
+    targetButton.setAttribute("aria-haspopup", "listbox");
+    targetButton.setAttribute("aria-expanded", "false");
+    targetButton.setAttribute("aria-label", "Where to train");
+    const targetList = el("div", "tp-picker-list");
+    targetList.setAttribute("role", "listbox");
+    targetList.hidden = true;
+    startTarget.append(targetButton, targetList);
+    let targetValue = "local";
+    let showBusy = false;
     const startMinutes = el("input", "tp-number");
     startMinutes.type = "number";
     startMinutes.min = "3";
@@ -123,7 +135,9 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     const startHint = el("span", "tp-hint");
     const label = (text: string, input: HTMLElement) => { const wrapper = el("label", "", text); wrapper.append(input); return wrapper; };
     const minutesLabel = label("Time limit (min)", startMinutes);
-    start.append(label("Task", startTask), label("Where", startTarget), label("Iterations", startIterations), label("Parallel envs", startEnvs), minutesLabel, startButton, startHint);
+    const whereBox = el("div", "tp-field");
+    whereBox.append(el("span", "", "Where"), startTarget);
+    start.append(label("Task", startTask), whereBox, label("Iterations", startIterations), label("Parallel envs", startEnvs), minutesLabel, startButton, startHint);
 
     const body = el("div", "tp-body");
     const runList = el("div", "tp-runs");
@@ -510,29 +524,84 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     }
 
     let untrainable: string | null = null; // the selected task cannot be trained here (reason)
-    function renderTargets(): void {
-        if (document.activeElement === startTarget) return; // never rebuild an open dropdown
-        const keep = startTarget.value || "local";
-        const localOption = new Option("This PC · RTX 3060 (free)", "local");
-        const options: HTMLElement[] = [localOption];
-        const group = document.createElement("optgroup");
+    function renderTargets(force = false): void {
+        if (!force && targetList.contains(document.activeElement)) return; // never rebuild under the keyboard
         const cloudTask = cloud?.tasks.includes(startTask.value) ?? false;
-        group.label = !cloud ? "RunPod cloud GPU (loading…)" : !cloud.configured ? "RunPod (not configured)"
-            : cloudTask ? "RunPod cloud GPU · rented per minute" : "RunPod (this task is not available in the cloud)";
+        type Item = { value: string; text: string; free: boolean };
+        const gpus: Item[] = [];
         for (const child of cloud?.gpuOptions() ?? []) {
             for (const option of child instanceof HTMLOptGroupElement ? [...child.querySelectorAll("option")] : [child as HTMLOptionElement]) {
-                const copy = new Option(`RunPod · ${option.textContent}`, `runpod:${option.value}`);
-                copy.disabled = option.disabled || !cloudTask || !cloud!.configured;
-                group.append(copy);
+                gpus.push({ value: `runpod:${option.value}`, text: option.textContent ?? option.value, free: !option.disabled });
             }
         }
-        if (group.children.length || !cloud) options.push(group);
-        startTarget.replaceChildren(...options);
-        const keepOption = [...startTarget.options].find((option) => option.value === keep && !option.disabled);
-        startTarget.value = keepOption ? keep : "local";
+        const usable = cloud !== null && cloud.configured && cloudTask;
+        if (!usable || !gpus.some((item) => item.free && item.value === targetValue)) targetValue = "local";
+        const items: HTMLElement[] = [];
+        const heading = (text: string) => items.push(el("div", "tp-picker-heading", text));
+        const note = (text: string) => items.push(el("div", "tp-picker-note", text));
+        const option = (value: string, text: string, enabled: boolean) => {
+            const button = el("button", "tp-picker-option", text);
+            button.type = "button";
+            button.setAttribute("role", "option");
+            button.setAttribute("aria-selected", String(value === targetValue));
+            button.disabled = !enabled;
+            button.addEventListener("click", () => { targetValue = value; closeTargets(true); syncStartDefaults(); });
+            items.push(button);
+        };
+        heading("This PC");
+        option("local", "RTX 3060 · free", true);
+        heading("RunPod cloud GPU · rented per minute");
+        if (!cloud) note("Loading the live GPU list…");
+        else if (!cloud.configured) note("RunPod is not configured on this site.");
+        else if (!cloudTask) {
+            const names = cloud.tasks.map((id) => deps.taskName(id).split(" · ")[0]).join(", ");
+            note(`"${deps.taskName(startTask.value).split(" · ")[0]}" cannot run on RunPod yet — its lab assets exist only on this PC. In the cloud: ${names}.`);
+        } else {
+            const free = gpus.filter((item) => item.free);
+            const busy = gpus.filter((item) => !item.free);
+            for (const item of free) option(item.value, item.text, true);
+            if (!free.length) note("No card is free for you right now — stock changes by the minute, try again shortly.");
+            if (busy.length) {
+                const toggle = el("button", "tp-picker-more", showBusy ? `Hide ${busy.length} cards that are not available now` : `Show ${busy.length} cards that are not available now`);
+                toggle.type = "button";
+                toggle.addEventListener("click", () => {
+                    showBusy = !showBusy;
+                    renderTargets(true);
+                    targetList.querySelector<HTMLButtonElement>(".tp-picker-more")?.focus();
+                });
+                items.push(toggle);
+                if (showBusy) for (const item of busy) option(item.value, item.text, false);
+            }
+        }
+        targetList.replaceChildren(...items);
+        const chosen = targetValue === "local" ? "This PC · RTX 3060 (free)" : `RunPod · ${gpus.find((item) => item.value === targetValue)?.text ?? ""}`;
+        targetButton.textContent = chosen;
     }
+    function openTargets(): void {
+        renderTargets();
+        targetList.hidden = false;
+        targetButton.setAttribute("aria-expanded", "true");
+        (targetList.querySelector<HTMLButtonElement>('[aria-selected="true"]') ?? targetList.querySelector<HTMLButtonElement>("button:not(:disabled)"))?.focus();
+    }
+    function closeTargets(focusButton = false): void {
+        if (targetList.hidden) return;
+        targetList.hidden = true;
+        targetButton.setAttribute("aria-expanded", "false");
+        if (focusButton) targetButton.focus();
+    }
+    targetButton.addEventListener("click", () => (targetList.hidden ? openTargets() : closeTargets()));
+    document.addEventListener("pointerdown", (event) => { if (!startTarget.contains(event.target as Node)) closeTargets(); });
+    startTarget.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") { closeTargets(true); return; }
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        event.preventDefault();
+        if (targetList.hidden) { openTargets(); return; }
+        const buttons = [...targetList.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+        const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        buttons[(at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+    });
     function targetGpu(): string | null {
-        return startTarget.value.startsWith("runpod:") ? startTarget.value.slice(7) : null;
+        return targetValue.startsWith("runpod:") ? targetValue.slice(7) : null;
     }
     function syncStartDefaults(): void {
         renderTargets();
@@ -565,7 +634,6 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         startIterations.value = String(task.iterations);
     }
     startTask.addEventListener("change", () => { untrainable = null; setDefaultIterations(); syncStartDefaults(); });
-    startTarget.addEventListener("change", syncStartDefaults);
     startMinutes.addEventListener("input", syncStartDefaults);
     const currentTrainable = LOCAL_TASKS.find((item) => item.id === deps.currentTask());
     startTask.value = currentTrainable?.id ?? "cartpole";
