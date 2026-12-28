@@ -24,7 +24,7 @@ type Overview = {
     account: { spendPerHour: number };
     jobs: Job[]; sessions: Session[]; configured: boolean;
 };
-type Metric = { iteration: number; reward_mean: number; seconds: number; fps: number };
+type Metric = { iteration: number; reward_mean: number; seconds: number; fps: number; vf_error_after?: number };
 type Live = {
     phase: string; finished_at: number | null; reason: string | null; started_at: number; deadline: number; now: number;
     iterations: number; linger_seconds: number;
@@ -92,8 +92,8 @@ function estimate(job: Job, live: Live | null): string {
     return remaining > untilLimit ? `${duration(untilLimit)} (time limit)` : duration(remaining);
 }
 
-export async function cloudJobDetail(id: string): Promise<{ live: Live | null; saved?: { name: string; size: number }[] }> {
-    return api(`job?id=${encodeURIComponent(id)}`);
+export async function cloudJobDetail(id: string, range?: { from: number; to: number }): Promise<{ live: Live | null; saved?: { name: string; size: number }[]; metrics?: Metric[] }> {
+    return api(`job?id=${encodeURIComponent(id)}${range ? `&from=${range.from}&to=${range.to}` : ""}`);
 }
 
 /** What the unified training form needs from the RunPod side. */

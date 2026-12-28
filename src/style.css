@@ -3194,3 +3194,14 @@ body.panel-open {
 .tp-unit-steps li.active { background: #3a2c08; color: #f2c55c; }
 .tp-unit-end { white-space: nowrap; }
 .tp-unit-end { padding: 6px 12px; font-size: .8rem; }
+
+/* Zooming the training chart */
+.tp-zoom { display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-height: 26px; }
+.tp-zoom[hidden] { display: none; }
+.tp-zoom-range { margin-right: 6px; font-size: .75rem; color: #a1a1aa; font-variant-numeric: tabular-nums; }
+.tp-zoom.zoomed .tp-zoom-range { color: #f4f4f5; }
+.tp-zoom button { min-width: 28px; padding: 3px 8px; border: 1px solid #3f3f46; border-radius: 6px; background: #18181b; color: #d4d4d8; font-size: .75rem; cursor: pointer; }
+.tp-zoom button:hover:not(:disabled) { background: #27272a; }
+.tp-zoom button:disabled { opacity: .4; cursor: default; }
+.tp-hit { cursor: crosshair; touch-action: pan-y; }
+.tp-selection { fill: #338ced; fill-opacity: .18; stroke: #338ced; pointer-events: none; }

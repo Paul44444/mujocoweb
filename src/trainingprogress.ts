@@ -6,7 +6,9 @@
 import { isaacTasks, onIsaacTasks } from "./isaactasks";
 import type { CloudAdapter, CloudJob, CloudSession } from "./cloud";
 
-type CloudDetail = { live: { metrics: { iteration: number; reward_mean: number }[]; checkpoints: string[] } | null; saved?: { name: string }[] };
+type Metric = { iteration: number; reward_mean: number; vf_error_after?: number };
+type CloudDetail = { live: { metrics: Metric[]; checkpoints: string[] } | null; saved?: { name: string }[]; metrics?: Metric[] };
+type Range = { from: number; to: number };
 
 type LocalRun = {
     id: string;
@@ -18,7 +20,7 @@ type LocalRun = {
 
 export type TrainingProgressDeps = {
     request<T>(path: string, init?: RequestInit): Promise<T>;
-    cloudJob(id: string): Promise<CloudDetail>;
+    cloudJob(id: string, range?: Range): Promise<CloudDetail>;
     currentTask(): string;
     taskName(task: string): string;
     playingCheckpoint(): string | null;
@@ -69,7 +71,7 @@ function niceTicks(min: number, max: number, count = 5): number[] {
 }
 function formatValue(value: number): string {
     const magnitude = Math.abs(value);
-    return magnitude >= 100 ? value.toFixed(0) : magnitude >= 10 ? value.toFixed(1) : value.toFixed(2);
+    return magnitude >= 100 ? value.toFixed(0) : magnitude >= 10 ? value.toFixed(1) : magnitude >= 0.1 || !magnitude ? value.toFixed(2) : value.toFixed(4);
 }
 
 export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTMLElement; setCloud(adapter: CloudAdapter): void; refresh(): void; setTask(engine: string, task: string): void } {
@@ -79,7 +81,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     const head = el("div", "tp-head");
     const titleBox = el("div");
     titleBox.append(el("strong", "", "Training progress"),
-        el("p", "tp-sub", "Reward per training iteration. Tick runs to compare them; the dots are saved checkpoints — click one to play it in the live simulation."));
+        el("p", "tp-sub", "Reward per training iteration. Tick runs to compare them; the dots are saved checkpoints — click one to play it in the live simulation. Drag across the chart to zoom in."));
     const controls = el("div", "tp-controls");
     const taskFilter = el("select", "tp-select");
     taskFilter.setAttribute("aria-label", "Show runs of task");
@@ -153,7 +155,43 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     tooltip.hidden = true;
     const legend = el("div", "tp-legend");
     const empty = el("p", "tp-empty");
-    chartWrap.append(chart, tooltip, empty, legend);
+    // Zoom: drag across the chart, or use these buttons. null = the whole run.
+    let view: Range | null = null;
+    let fullRange: Range = { from: 0, to: 2 };
+    let dragging = false;
+    let detailTimer: number | null = null;
+    const zoomBar = el("div", "tp-zoom");
+    const zoomText = el("span", "tp-zoom-range");
+    const zoomButton = (text: string, name: string, action: () => void) => {
+        const button = el("button", "", text);
+        button.type = "button";
+        button.dataset.tip = name;
+        button.setAttribute("aria-label", name);
+        button.addEventListener("click", action);
+        return button;
+    };
+    const zoomBy = (factor: number, shift = 0) => {
+        const now = view ?? fullRange;
+        const size = now.to - now.from, middle = (now.from + now.to) / 2 + shift * size;
+        setView({ from: middle - (size * factor) / 2, to: middle + (size * factor) / 2 });
+    };
+    const earlier = zoomButton("◀", "Earlier iterations", () => zoomBy(1, -0.5));
+    const later = zoomButton("▶", "Later iterations", () => zoomBy(1, 0.5));
+    const zoomOut = zoomButton("−", "Zoom out", () => zoomBy(2));
+    const wholeRun = zoomButton("Whole run", "Show the whole run (or double-click the chart)", () => setView(null));
+    zoomBar.append(zoomText, earlier, later, zoomOut, zoomButton("+", "Zoom in", () => zoomBy(0.5)), wholeRun);
+    function setView(next: Range | null): void {
+        if (next) {
+            const size = Math.min(Math.max(4, next.to - next.from), fullRange.to - fullRange.from);
+            const from = Math.round(Math.min(Math.max(fullRange.from, next.from), fullRange.to - size));
+            next = size >= fullRange.to - fullRange.from ? null : { from, to: Math.round(from + size) };
+        }
+        view = next;
+        renderChart(allSeries());
+        if (detailTimer !== null) window.clearTimeout(detailTimer);
+        if (view) detailTimer = window.setTimeout(() => void loadDetail(), 250);
+    }
+    chartWrap.append(zoomBar, chart, tooltip, empty, legend);
     body.append(runList, chartWrap);
 
     const tableBox = el("details", "tp-table");
@@ -173,6 +211,31 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     let cloudJobs: CloudJob[] = [];
     let cloud: CloudAdapter | null = null;
     const cloudDetails = new Map<string, { series: Series; fetchedAt: number }>();
+    // Long runs arrive thinned out; what was loaded for a zoomed part is kept here and merged in.
+    const extraPoints = new Map<string, Point[]>();
+    const toPoints = (metrics: Metric[]): Point[] => metrics.map((item) => ({ x: item.iteration, reward: item.reward_mean, loss: item.vf_error_after ?? null }));
+    function merge(...lists: Point[][]): Point[] {
+        const all = new Map<number, Point>();
+        for (const list of lists) for (const point of list) all.set(point.x, point);
+        return [...all.values()].sort((a, b) => a.x - b.x);
+    }
+    /** Every iteration of the zoomed part, where the curve so far has gaps. */
+    async function loadDetail(): Promise<void> {
+        if (!view) return;
+        const range = view;
+        await Promise.all(allSeries().filter((item) => checked.has(item.key)).map(async (item) => {
+            const last = Math.min(range.to, item.points.at(-1)?.x ?? 0), first = Math.max(range.from, 1);
+            const have = item.points.filter((point) => point.x >= first && point.x <= last).length;
+            if (last <= first || have >= Math.min(1000, last - first + 1)) return;
+            try {
+                const metrics = item.source === "local"
+                    ? (await deps.request<{ metrics: Metric[] }>(`/runs/${encodeURIComponent(item.id)}/curve?from=${range.from}&to=${range.to}`)).metrics
+                    : item.live ? (await deps.cloudJob(item.id, range)).live?.metrics ?? [] : [];
+                extraPoints.set(item.key, merge(extraPoints.get(item.key) ?? [], toPoints(metrics)));
+            } catch { /* the thinned curve stays */ }
+        }));
+        renderChart(allSeries());
+    }
     const checked = new Map<string, number>(); // series key -> color slot (follows the run, never its rank)
     let metric: "reward" | "loss" = "reward";
     let filter = "";
@@ -186,7 +249,9 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             const cached = cloudDetails.get(job.id)?.series;
             return cached ? { ...cloudStub(job), points: cached.points, checkpoints: cached.checkpoints } : cloudStub(job);
         });
-        return [...local, ...remote].sort((a, b) => b.createdAt - a.createdAt);
+        return [...local, ...remote]
+            .map((item) => (extraPoints.has(item.key) ? { ...item, points: merge(item.points, extraPoints.get(item.key)!) } : item))
+            .sort((a, b) => b.createdAt - a.createdAt);
     }
     function cloudStub(job: CloudJob): Series {
         return { key: `cloud:${job.id}`, source: "cloud", id: job.id, name: job.name, task: job.task, status: job.phase === "queued" ? "waiting for the GPU" : job.phase,
@@ -196,7 +261,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     function localSeries(run: LocalRun): Series {
         const numbers = run.checkpoints.map(checkpointNumber).filter((value): value is number => value !== null);
         const offset = numbers.length ? Math.min(...numbers) : 0;
-        const points = run.metrics.map((item) => ({ x: item.iteration, reward: item.reward_mean, loss: item.vf_error_after ?? null }));
+        const points = toPoints(run.metrics);
         const maxX = points.at(-1)?.x ?? 0;
         const checkpoints = run.checkpoints
             .map((name) => ({ name, n: checkpointNumber(name) }))
@@ -254,7 +319,8 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             if (cached && (cached.fetchedAt === Number.POSITIVE_INFINITY || now - cached.fetchedAt < 9000)) continue;
             try {
                 const detail = await deps.cloudJob(job.id);
-                const points = (detail.live?.metrics ?? []).map((item) => ({ x: item.iteration, reward: item.reward_mean, loss: null }));
+                // Merged with what is already there: GPUs rented before today only send the newest 300 iterations.
+                const points = merge(cached?.series.points ?? [], toPoints(detail.metrics ?? detail.live?.metrics ?? []));
                 const names = new Set([...(detail.live?.checkpoints ?? []), ...(detail.saved ?? []).map((item) => item.name)]);
                 const maxX = points.at(-1)?.x ?? 1;
                 const checkpoints = [...names]
@@ -344,16 +410,25 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     }
 
     function renderChart(series: Series[]): void {
+        if (dragging) return; // never redraw under the pointer
         chart.replaceChildren();
         tooltip.hidden = true;
         const shown = series.filter((item) => checked.has(item.key));
-        const values = shown.flatMap((item) => item.points.map(valueOf).filter((value): value is number => value !== null && Number.isFinite(value)));
+        // A live curve gets a little room to grow instead of the whole planned length.
+        const lastX = Math.max(2, ...shown.map((item) => item.points.at(-1)?.x ?? 1));
+        const planned = Math.max(lastX, ...shown.map((item) => (item.live && item.totalIterations) || 0));
+        fullRange = { from: 0, to: Math.min(planned, Math.max(10, Math.ceil(lastX * 1.1))) };
+        if (view && view.from >= fullRange.to) view = null;
+        const minX = view?.from ?? fullRange.from, maxX = view?.to ?? fullRange.to;
+        const inView = (point: { x: number }) => point.x >= minX && point.x <= maxX;
+        const values = shown.flatMap((item) => (item.points.some(inView) ? item.points.filter(inView) : item.points).map(valueOf).filter((value): value is number => value !== null && Number.isFinite(value)));
         chart.setAttribute("aria-label", `${metric === "reward" ? "Mean reward" : "Value loss"} per iteration for ${shown.map((item) => item.name).join(", ") || "no run"}`);
         if (!shown.length || !values.length) {
             empty.hidden = false;
             empty.textContent = !shown.length ? "Tick a run on the left to see its curve."
                 : shown.some((item) => item.live) ? "Waiting for the first training iteration… (the trainer needs about 25 s to start)"
-                : metric === "loss" && shown.every((item) => item.source === "cloud") ? "Cloud jobs report reward only." : "No iterations recorded.";
+                : "No iterations recorded.";
+            zoomBar.hidden = true;
             legend.replaceChildren();
             return;
         }
@@ -362,11 +437,17 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         const W = chartWidth, H = 292, left = 52, right = 18, top = 14, bottom = 44;
         chart.setAttribute("viewBox", `0 0 ${W} ${H}`);
         const width = W - left - right, height = H - top - bottom;
-        const maxX = Math.max(2, ...shown.map((item) => Math.max(item.points.at(-1)?.x ?? 1, item.totalIterations && item.live ? item.totalIterations : 0)));
+        zoomBar.hidden = false;
+        zoomBar.classList.toggle("zoomed", view !== null);
+        for (const button of [earlier, later, zoomOut, wholeRun]) button.disabled = view === null;
+        earlier.disabled ||= minX <= fullRange.from;
+        later.disabled ||= maxX >= fullRange.to;
+        zoomText.textContent = view ? `Iterations ${minX}–${maxX}` : "Drag across the chart to zoom";
         let minY = Math.min(...values), maxY = Math.max(...values);
         const pad = (maxY - minY || Math.abs(maxY) || 1) * 0.08;
         minY -= pad; maxY += pad;
-        const sx = (x: number) => left + (x / maxX) * width;
+        const sx = (x: number) => left + ((x - minX) / (maxX - minX)) * width;
+        const toX = (px: number) => minX + ((px - left) / width) * (maxX - minX);
         const sy = (y: number) => top + (1 - (y - minY) / (maxY - minY)) * height;
 
         const grid = svg("g", { class: "tp-grid" });
@@ -376,7 +457,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             text.textContent = formatValue(tick);
             grid.append(text);
         }
-        for (const tick of niceTicks(0, maxX).filter((value) => Number.isInteger(value))) {
+        for (const tick of niceTicks(minX, maxX, Math.min(10, Math.max(4, Math.round(width / 120)))).filter((value) => Number.isInteger(value))) {
             const text = svg("text", { x: sx(tick), y: top + height + 18, "text-anchor": "middle" });
             text.textContent = String(tick);
             grid.append(text);
@@ -389,24 +470,34 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
 
         // Crosshair layer below the marks, so checkpoint dots stay clickable.
         const hair = svg("line", { y1: top, y2: top + height, class: "tp-hair", visibility: "hidden" });
-        const hit = svg("rect", { x: left, y: top, width, height, fill: "transparent" });
-        chart.append(hit, hair);
+        const hit = svg("rect", { x: left, y: top, width, height, fill: "transparent", class: "tp-hit" });
+        const selection = svg("rect", { y: top, height, class: "tp-selection", visibility: "hidden" });
+        const clip = svg("clipPath", { id: "tp-clip" });
+        clip.append(svg("rect", { x: left - 6, y: 0, width: width + 12, height: H }));
+        chart.append(clip, hit, hair);
 
         for (const item of shown) {
             const color = COLORS[checked.get(item.key)!];
             const points = item.points.filter((point) => valueOf(point) !== null);
             if (points.length) {
                 const path = points.map((point, index) => `${index ? "L" : "M"}${sx(point.x).toFixed(1)},${sy(valueOf(point)!).toFixed(1)}`).join("");
-                chart.append(svg("path", { d: path, fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
-                if (item.live) {
+                chart.append(svg("path", { d: path, fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round", "clip-path": "url(#tp-clip)" }));
+                if (item.live && inView(points.at(-1)!)) {
                     const end = points.at(-1)!;
                     chart.append(svg("circle", { cx: sx(end.x), cy: sy(valueOf(end)!), r: 4, fill: color, class: "tp-pulse" }));
                 }
             }
-            for (const checkpoint of item.checkpoints) {
+            // Dots that would overlap are left out; zooming in brings them back.
+            const visible = item.checkpoints.filter(inView);
+            let previousX = Number.NEGATIVE_INFINITY;
+            for (const checkpoint of visible) {
                 const value = valueAt(item, checkpoint.x);
                 if (value === null) continue;
                 const playing = deps.playingCheckpoint() === checkpoint.id;
+                const newest = checkpoint === visible.at(-1);
+                const room = sx(checkpoint.x) - previousX >= 14 && (newest || sx(visible.at(-1)!.x) - sx(checkpoint.x) >= 14);
+                if (!room && !playing && !newest) continue;
+                previousX = sx(checkpoint.x);
                 const group = svg("g", { class: `tp-ckpt${checkpoint.playable ? " playable" : ""}${playing ? " playing" : ""}` });
                 const cx = sx(checkpoint.x), cy = sy(value);
                 group.append(svg("circle", { cx, cy, r: 12, fill: "transparent" }));
@@ -431,18 +522,44 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             }
         }
 
-        const onMove = (event: PointerEvent) => {
+        chart.append(selection);
+        const pointerPx = (event: PointerEvent) => {
             const box = chart.getBoundingClientRect();
-            const px = ((event.clientX - box.left) / box.width) * W;
-            if (px < left || px > left + width) { hair.setAttribute("visibility", "hidden"); tooltip.hidden = true; return; }
-            const x = Math.max(1, Math.min(maxX, Math.round(((px - left) / width) * maxX)));
+            return Math.min(left + width, Math.max(left, ((event.clientX - box.left) / box.width) * W));
+        };
+        let dragFrom: number | null = null;
+        hit.addEventListener("pointerdown", (event) => {
+            if (event.button !== 0) return;
+            dragFrom = pointerPx(event);
+            dragging = true;
+            hit.setPointerCapture(event.pointerId);
+        });
+        const endDrag = (event: PointerEvent, apply: boolean) => {
+            if (dragFrom === null) return;
+            const [from, to] = [dragFrom, pointerPx(event)].sort((one, two) => one - two);
+            dragFrom = null;
+            dragging = false;
+            selection.setAttribute("visibility", "hidden");
+            if (apply && to - from > 8) setView({ from: toX(from), to: toX(to) });
+        };
+        hit.addEventListener("pointerup", (event) => endDrag(event, true));
+        hit.addEventListener("pointercancel", (event) => endDrag(event, false));
+        hit.addEventListener("dblclick", () => setView(null));
+        hit.addEventListener("pointermove", (event) => {
+            const px = pointerPx(event);
+            const x = Math.max(1, Math.min(maxX, Math.round(toX(px))));
             hair.setAttribute("x1", String(sx(x)));
             hair.setAttribute("x2", String(sx(x)));
             hair.setAttribute("visibility", "visible");
-            const rows = shown.map((item) => ({ color: COLORS[checked.get(item.key)!], value: valueAt(item, x), name: item.name }));
-            showTip(sx(x), top + 8, rows, `iteration ${x}`);
-        };
-        hit.addEventListener("pointermove", onMove);
+            let caption = `iteration ${x}`;
+            if (dragFrom !== null) {
+                selection.setAttribute("x", String(Math.min(dragFrom, px)));
+                selection.setAttribute("width", String(Math.abs(px - dragFrom)));
+                selection.setAttribute("visibility", "visible");
+                caption = `iterations ${Math.round(toX(Math.min(dragFrom, px)))}–${Math.round(toX(Math.max(dragFrom, px)))}`;
+            }
+            showTip(sx(x), top + 8, shown.map((item) => ({ color: COLORS[checked.get(item.key)!], value: valueAt(item, x), name: item.name })), caption);
+        });
         hit.addEventListener("pointerleave", () => { hair.setAttribute("visibility", "hidden"); tooltip.hidden = true; });
 
         legend.replaceChildren();
@@ -801,6 +918,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
 
     taskFilter.addEventListener("change", () => {
         filter = taskFilter.value;
+        view = null;
         for (const item of allSeries()) if (filter && item.task !== filter) checked.delete(item.key);
         render();
     });
@@ -841,6 +959,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             syncStartDefaults();
             if (engine !== "isaaclab" || filter === task) return;
             filter = task;
+            view = null;
             for (const item of allSeries()) if (item.task !== task) checked.delete(item.key);
             const newest = allSeries().find((item) => item.task === task);
             if (newest && !checked.size) check(newest.key);
