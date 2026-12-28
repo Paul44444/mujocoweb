@@ -429,17 +429,20 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         const learn = `checkpoint:${item.source}:${item.task}`;
         const fresh = item.checkpoints.find((entry) => entry.manual && !request.before.has(entry.name));
         const seconds = (Date.now() - request.since) / 1000;
-        if (fresh || !item.live || seconds > 90) {
+        // Some tasks need most of a minute for one iteration, so the pace so far sets the first estimate.
+        const pace = Math.min(120, (request.since - item.createdAt) / 1000 / Math.max(1, item.points.at(-1)?.x ?? 1));
+        const limit = Math.max(90, pace * 4);
+        if (fresh || !item.live || seconds > limit) {
             making.delete(item.key);
             if (fresh) learnDuration(learn, seconds);
             message.textContent = fresh ? `Checkpoint ${fresh.name} of “${item.name}” is saved (iteration ${fresh.x}, the diamond on the curve).`
                 : !item.live ? `“${item.name}” ended before the extra checkpoint; its last state is saved anyway.`
-                : `No checkpoint has arrived from “${item.name}” after 90 s. Try again.`;
+                : `No checkpoint has arrived from “${item.name}” after ${Math.round(limit)} s. Try again.`;
             return null;
         }
         return { title: `Making a checkpoint of “${item.name}”`,
             reason: item.source === "cloud" ? "Saved at the end of the current iteration, then copied from the GPU to the website." : "Saved at the end of the current iteration.",
-            since: request.since, seconds: expected(learn, item.source === "cloud" ? 8 : 4) };
+            since: request.since, seconds: expected(learn, Math.max(item.source === "cloud" ? 8 : 4, pace)) };
     }
     function renderWaits(series: Series[]): void {
         const now = Date.now();
