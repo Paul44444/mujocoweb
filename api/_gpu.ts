@@ -37,7 +37,7 @@ export const LIMITS = {
     // training clock starts; this much extra time is allowed and budgeted.
     setupMinutes: 25,
     lingerSeconds: 180,
-    maxMinutes: 60, maxConcurrent: 2, maxIterations: 1500, envs: [16, 32, 64, 128, 256, 512],
+    maxMinutes: 60, maxConcurrent: 2, maxIterations: 1500, envs: [16, 32, 64, 128, 256, 512, 1024, 2048, 4096],
     // A rented GPU is a session: it stays on for further trainings while the website is
     // open and frees itself after idleMinutes without use, or at sessionHours at the latest.
     sessionHours: 8, idleMinutes: 20,
@@ -59,6 +59,7 @@ export type GpuOffer = {
 
 export const TASKS = [
     { id: "state", label: "Franka lifts a cube", detail: "Isaac Lab · RSL-RL PPO · state observations (neural policy)" },
+    { id: "vision", label: "Vision-based cube lift", detail: "Isaac Lab · RSL-RL PPO · cube position with simulated camera noise" },
     { id: "cartpole", label: "Cart-pole balance (quick)", detail: "Isaac Lab · RSL-RL PPO · learns in about a minute once Isaac has started" },
     // Lab tasks: their meshes live in the backend repo the pod downloads, so they run anywhere.
     { id: "labware_lift", label: "Test tube lift", detail: "Isaac Lab · RSL-RL PPO · Franka lifts a test tube from the rack" },
