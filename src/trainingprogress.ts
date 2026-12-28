@@ -426,6 +426,8 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         if (!shown.length || !values.length) {
             empty.hidden = false;
             empty.textContent = !shown.length ? "Tick a run on the left to see its curve."
+                : shown.some((item) => item.live) && shown.every((item) => !item.live || item.status === "waiting for the GPU")
+                    ? "In the queue: starts once the rented GPU is ready and has finished the previous run, including saving its checkpoints."
                 : shown.some((item) => item.live) ? "Waiting for the first training iteration… (the trainer needs about 25 s to start)"
                 : "No iterations recorded.";
             zoomBar.hidden = true;
