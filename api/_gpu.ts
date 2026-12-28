@@ -40,8 +40,10 @@ export const LIMITS = {
     // training clock starts; this much extra time is allowed and budgeted.
     setupMinutes: 25,
     lingerSeconds: 180,
-    owner: { maxMinutes: 60, maxConcurrent: 2, maxIterations: 1500, envs: [16, 32, 64, 128, 256, 512] },
-    visitor: { maxMinutes: 15, maxConcurrent: 1, maxIterations: 150, envs: [16, 32, 64, 128, 256], perDay: 3 },
+    // A rented GPU is a session: it stays on for further trainings while the website is
+    // open and frees itself after idleMinutes without use, or at sessionHours at the latest.
+    owner: { maxMinutes: 60, maxConcurrent: 2, maxIterations: 1500, envs: [16, 32, 64, 128, 256, 512], sessionHours: 8, idleMinutes: 20 },
+    visitor: { maxMinutes: 15, maxConcurrent: 1, maxIterations: 150, envs: [16, 32, 64, 128, 256], perDay: 3, sessionHours: 1, idleMinutes: 10 },
 };
 
 // Isaac Sim renders with RTX (ray-tracing) cores, so data-center cards without
@@ -283,12 +285,37 @@ export async function savedCheckpoints(jobId: string): Promise<{ name: string; s
         .sort((a, b) => Number(a.name.match(/\d+/)?.[0]) - Number(b.name.match(/\d+/)?.[0]));
 }
 
-// ---------------------------------------------------------------------------
-// Job list (one private blob)
 
-export type Job = {
+// ---------------------------------------------------------------------------
+// Store (one private blob): rented GPUs ("sessions") and the trainings on them
+
+/** A rented GPU pod. It stays on for one training after another until it is idle or reaches `until`. */
+export type Session = {
     id: string; // RunPod pod id
     podName: string;
+    gpu: string;
+    costPerHr: number;
+    role: "owner" | "visitor";
+    client: string;
+    createdAt: number;
+    endedAt: number | null;
+    until: number;
+    idleSeconds: number;
+    lastPing: number;
+    container: boolean; // RunPod reports the container as running (the image is downloaded)
+    phase: string; // booting · setup · warming · ready · training · ending · ended · failed (from the agent)
+    readyAt: number | null;
+    idleEnds: number | null;
+    current: string | null;
+    note: string | null;
+};
+
+export type Job = {
+    id: string; // RunPod pod id (older single-run pods) or `<pod id>-<suffix>` for a run in a session
+    podName: string;
+    session?: string; // pod id of the session that runs it
+    dispatched?: boolean; // handed to the pod's agent
+    seed?: number;
     name: string;
     task: string;
     iterations: number;
@@ -300,29 +327,32 @@ export type Job = {
     client: string;
     createdAt: number;
     endedAt: number | null;
-    phase: string; // starting · training · completed · failed · stopped · cancelled · time_limit · terminated
+    phase: string; // queued · starting · training · completed · failed · stopped · cancelled · time_limit · terminated
     iteration: number;
     reward: number | null;
     note: string | null;
 };
 
+export type Store = { jobs: Job[]; sessions: Session[] };
+
 const STORE_PATH = "gpu/jobs.json";
 
-export async function readJobs(): Promise<Job[]> {
+export async function readStore(): Promise<Store> {
     const result = await get(STORE_PATH, { access: "private", useCache: false }).catch(() => null);
-    if (!result || result.statusCode !== 200) return [];
+    if (!result || result.statusCode !== 200) return { jobs: [], sessions: [] };
     const text = await new Response(result.stream).text();
     try {
-        const data = JSON.parse(text) as { jobs?: Job[] };
-        return Array.isArray(data.jobs) ? data.jobs : [];
+        const data = JSON.parse(text) as Partial<Store>;
+        return { jobs: Array.isArray(data.jobs) ? data.jobs : [], sessions: Array.isArray(data.sessions) ? data.sessions : [] };
     } catch {
-        return [];
+        return { jobs: [], sessions: [] };
     }
 }
 
-export async function writeJobs(jobs: Job[]): Promise<void> {
-    const kept = [...jobs].sort((a, b) => b.createdAt - a.createdAt).slice(0, 300);
-    await put(STORE_PATH, JSON.stringify({ jobs: kept }), {
+export async function writeStore(store: Store): Promise<void> {
+    const jobs = [...store.jobs].sort((a, b) => b.createdAt - a.createdAt).slice(0, 300);
+    const sessions = [...store.sessions].sort((a, b) => b.createdAt - a.createdAt).slice(0, 200);
+    await put(STORE_PATH, JSON.stringify({ jobs, sessions }), {
         access: "private", addRandomSuffix: false, allowOverwrite: true, contentType: "application/json", cacheControlMaxAge: 60,
     });
 }
@@ -332,19 +362,61 @@ export function jobCost(job: Job, now = Date.now()): number {
     return Math.max(0, (end - job.createdAt) / 3600000) * job.costPerHr;
 }
 
+export function sessionCost(session: Session, now = Date.now()): number {
+    const end = session.endedAt ?? now;
+    return Math.max(0, (end - session.createdAt) / 3600000) * session.costPerHr;
+}
+
 export const FINAL_PHASES = new Set(["completed", "failed", "stopped", "cancelled", "time_limit", "terminated"]);
 
 function hardDeadline(job: Job): number {
     return job.createdAt + (job.maxMinutes + LIMITS.setupMinutes) * 60000 + LIMITS.lingerSeconds * 1000;
 }
 
-/** Match stored jobs with RunPod's pods: close jobs whose pod is gone, kill pods past their hard deadline. */
-export async function reconcile(jobs: Job[]): Promise<{ jobs: Job[]; changed: boolean; account: { balance: number; spendPerHour: number } }> {
+const podOf = (job: Job) => job.session ?? job.id;
+
+/** Match the store with RunPod's pods: close what is gone, free GPUs past their limits, end runs of ended sessions. */
+export async function reconcile(store: Store): Promise<{ store: Store; changed: boolean; account: { balance: number; spendPerHour: number } }> {
     const { pods, balance, spendPerHour } = await listPods();
     const now = Date.now();
     let changed = false;
-    for (const job of jobs) {
+    const overBudget = monthSpending(store, now).total > LIMITS.monthlyBudget;
+    for (const session of store.sessions) {
+        const pod = pods.find((candidate) => candidate.id === session.id);
+        if (session.endedAt) {
+            // Ended on request: the agent frees itself after saving checkpoints; otherwise the website does.
+            if (pod && now > session.endedAt + 120000) await terminatePod(pod.id).catch(() => undefined);
+            continue;
+        }
+        if (!pod || pod.desiredStatus === "EXITED" || pod.desiredStatus === "TERMINATED") {
+            if (pod) await terminatePod(pod.id).catch(() => undefined);
+            session.endedAt = now;
+            if (session.phase === "booting" || session.phase === "setup") session.note = "The rented machine stopped before Isaac was ready.";
+            session.phase = "ended";
+            changed = true;
+        } else if (now > session.until + 15 * 60000 || overBudget) {
+            await terminatePod(session.id).catch(() => undefined);
+            session.endedAt = now;
+            session.phase = "ended";
+            session.note = overBudget ? "Stopped: the monthly budget is used up." : "Stopped at the session time limit.";
+            changed = true;
+        } else if (Boolean(pod.runtime) !== session.container) {
+            session.container = Boolean(pod.runtime);
+            changed = true;
+        }
+    }
+    for (const job of store.jobs) {
         if (job.endedAt) continue;
+        if (job.session) {
+            const session = store.sessions.find((candidate) => candidate.id === job.session);
+            if (!session || session.endedAt) {
+                job.endedAt = session?.endedAt ?? now;
+                if (!FINAL_PHASES.has(job.phase)) job.phase = job.dispatched ? "terminated" : "cancelled";
+                if (!job.note && session?.note) job.note = session.note;
+                changed = true;
+            }
+            continue;
+        }
         const pod = pods.find((candidate) => candidate.id === job.id);
         if (!pod || pod.desiredStatus === "EXITED" || pod.desiredStatus === "TERMINATED") {
             if (pod) await terminatePod(pod.id).catch(() => undefined);
@@ -359,19 +431,24 @@ export async function reconcile(jobs: Job[]): Promise<{ jobs: Job[]; changed: bo
             changed = true;
         }
     }
-    // A pod of ours that is not in the list (e.g. the list write failed) is not kept alive.
+    // A pod of ours that is in neither list (e.g. the list write failed) is not kept alive.
     for (const pod of pods) {
-        if (/^mjw-job-[0-9a-f]{12}$/.test(pod.name) && !jobs.some((job) => job.id === pod.id)) await terminatePod(pod.id).catch(() => undefined);
+        const known = store.sessions.some((session) => session.id === pod.id) || store.jobs.some((job) => job.id === pod.id);
+        if (/^mjw-job-[0-9a-f]{12}$/.test(pod.name) && !known) await terminatePod(pod.id).catch(() => undefined);
     }
-    return { jobs, changed, account: { balance, spendPerHour } };
+    return { store, changed, account: { balance, spendPerHour } };
 }
 
-export function monthSpending(jobs: Job[], now = Date.now()) {
+export function monthSpending(store: Store, now = Date.now()) {
     const start = new Date(now);
     const monthStart = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1);
-    const month = jobs.filter((job) => job.createdAt >= monthStart);
-    const total = month.reduce((sum, job) => sum + jobCost(job, now), 0);
-    const visitors = month.filter((job) => job.role === "visitor").reduce((sum, job) => sum + jobCost(job, now), 0);
+    // Older pods ran one job each; newer pods are sessions whose runs cost nothing extra.
+    const items = [
+        ...store.jobs.filter((job) => !job.session && job.createdAt >= monthStart).map((job) => ({ role: job.role, cost: jobCost(job, now) })),
+        ...store.sessions.filter((session) => session.createdAt >= monthStart).map((session) => ({ role: session.role, cost: sessionCost(session, now) })),
+    ];
+    const total = items.reduce((sum, item) => sum + item.cost, 0);
+    const visitors = items.filter((item) => item.role === "visitor").reduce((sum, item) => sum + item.cost, 0);
     return { total, visitors };
 }
 
@@ -379,22 +456,36 @@ export function publicJob(job: Job, owner: boolean, req: VercelRequest) {
     const now = Date.now();
     return {
         id: job.id, name: job.name, task: job.task, iterations: job.iterations, numEnvs: job.numEnvs,
-        maxMinutes: job.maxMinutes, gpu: job.gpu, costPerHr: job.costPerHr, role: job.role,
+        maxMinutes: job.maxMinutes, gpu: job.gpu, costPerHr: job.costPerHr, role: job.role, session: job.session ?? null,
         createdAt: job.createdAt, endedAt: job.endedAt, phase: job.phase, iteration: job.iteration,
         reward: job.reward, note: job.note, cost: jobCost(job, now),
-        hardDeadline: hardDeadline(job),
+        hardDeadline: job.session ? 0 : hardDeadline(job),
         canControl: owner || job.client === clientHash(req),
     };
 }
 
-// ---------------------------------------------------------------------------
-// Creating a job
+export function publicSession(session: Session, store: Store, owner: boolean, req: VercelRequest) {
+    const now = Date.now();
+    const runs = store.jobs.filter((job) => job.session === session.id);
+    return {
+        id: session.id, gpu: session.gpu, costPerHr: session.costPerHr, role: session.role,
+        createdAt: session.createdAt, endedAt: session.endedAt, until: session.until, idleSeconds: session.idleSeconds,
+        container: session.container, phase: session.phase, readyAt: session.readyAt, idleEnds: session.idleEnds,
+        current: session.current, note: session.note, cost: sessionCost(session, now), now,
+        queued: runs.filter((job) => job.phase === "queued" && !job.endedAt).map((job) => job.id),
+        runs: runs.length,
+        canControl: owner || session.client === clientHash(req),
+    };
+}
 
-export async function createJob(req: VercelRequest): Promise<Job> {
-    if (process.env.GPU_JOBS_DISABLED === "1") throw new HttpError(503, "Cloud GPU jobs are switched off.");
-    const owner = isOwner(req);
-    const rules = owner ? LIMITS.owner : LIMITS.visitor;
-    const body = (req.body ?? {}) as Record<string, unknown>;
+export function mayControl(item: { client: string }, req: VercelRequest): boolean {
+    return isOwner(req) || item.client === clientHash(req);
+}
+
+// ---------------------------------------------------------------------------
+// Renting a GPU (a session) and starting trainings on it
+
+function readRun(body: Record<string, unknown>, rules: typeof LIMITS.owner | typeof LIMITS.visitor) {
     const task = TASKS.find((candidate) => candidate.id === body.task);
     if (!task) throw new HttpError(400, "Unknown training task.");
     const iterations = Math.round(Number(body.iterations));
@@ -404,18 +495,23 @@ export async function createJob(req: VercelRequest): Promise<Job> {
     const maxMinutes = Math.round(Number(body.maxMinutes));
     if (!(maxMinutes >= 3 && maxMinutes <= rules.maxMinutes)) throw new HttpError(422, `Training time limit must be between 3 and ${rules.maxMinutes} minutes.`);
     const name = String(body.name ?? "").trim().slice(0, 48) || `${task.label} ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
+    return { task, iterations, numEnvs, maxMinutes, name };
+}
 
-    let jobs = await readJobs();
-    const reconciled = await reconcile(jobs);
-    jobs = reconciled.jobs;
-    const running = jobs.filter((job) => !job.endedAt);
+/** Rent a GPU that stays on for trainings. */
+export async function createSession(req: VercelRequest, store: Store): Promise<Session> {
+    if (process.env.GPU_JOBS_DISABLED === "1") throw new HttpError(503, "Cloud GPU jobs are switched off.");
+    const owner = isOwner(req);
+    const rules = owner ? LIMITS.owner : LIMITS.visitor;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const active = store.sessions.filter((session) => !session.endedAt);
     const client = clientHash(req);
     if (owner) {
-        if (running.length >= LIMITS.owner.maxConcurrent) throw new HttpError(429, `At most ${LIMITS.owner.maxConcurrent} cloud jobs can run at once.`);
+        if (active.length >= LIMITS.owner.maxConcurrent) throw new HttpError(429, `At most ${LIMITS.owner.maxConcurrent} cloud GPUs can be rented at once.`);
     } else {
-        if (running.some((job) => job.role === "visitor")) throw new HttpError(429, "A visitor job is already running. Please wait until it ends.");
-        const today = jobs.filter((job) => job.client === client && job.createdAt > Date.now() - 24 * 3600 * 1000);
-        if (today.length >= LIMITS.visitor.perDay) throw new HttpError(429, `Visitors can start ${LIMITS.visitor.perDay} cloud jobs per day.`);
+        if (active.some((session) => session.role === "visitor")) throw new HttpError(429, "A visitor GPU is already rented. Use it, or wait until it ends.");
+        const today = store.sessions.filter((session) => session.client === client && session.createdAt > Date.now() - 24 * 3600 * 1000);
+        if (today.length >= LIMITS.visitor.perDay) throw new HttpError(429, `Visitors can rent ${LIMITS.visitor.perDay} cloud GPUs per day.`);
     }
 
     const offers = (await gpuOffers(owner)).filter((offer) => offer.allowed);
@@ -431,49 +527,41 @@ export async function createJob(req: VercelRequest): Promise<Job> {
             : "No small card is free right now. Sign in as owner to pick a bigger one, or try again in a few minutes.");
     }
 
-    const spending = monthSpending(jobs);
-    const reserveHours = (maxMinutes + LIMITS.setupMinutes) / 60 + LIMITS.lingerSeconds / 3600;
+    const spending = monthSpending(store);
     const podName = `${POD_PREFIX}${crypto.randomBytes(6).toString("hex")}`;
     const attempts = candidates
         .flatMap((offer) => offer.clouds.map((option) => ({ offer, cloud: option.cloud, price: option.price })))
         .sort((a, b) => a.price - b.price);
     for (const { offer, cloud, price } of attempts) {
-        const reserve = price * reserveHours;
-        if (spending.total + reserve > LIMITS.monthlyBudget) {
-            throw new HttpError(402, `The monthly budget of ${LIMITS.monthlyBudget} $ would be exceeded (used ${spending.total.toFixed(2)} $).`);
-        }
-        if (!owner && spending.visitors + reserve > LIMITS.visitorBudget) {
-            throw new HttpError(402, "The visitor share of this month's GPU budget is used up.");
+        // The session may last as long as the remaining budget pays for, at most sessionHours.
+        const remaining = LIMITS.monthlyBudget - spending.total;
+        const visitorRemaining = owner ? Infinity : LIMITS.visitorBudget - spending.visitors;
+        const hours = Math.min(rules.sessionHours, remaining / price, visitorRemaining / price);
+        if (hours < 0.5) {
+            throw new HttpError(402, owner || remaining / price < 0.5
+                ? `The monthly budget of ${LIMITS.monthlyBudget} $ is almost used up (used ${spending.total.toFixed(2)} $).`
+                : "The visitor share of this month's GPU budget is used up.");
         }
         try {
             const createdAt = Date.now();
+            const until = createdAt + hours * 3600000;
             const pod = await createPod(offer.id, cloud, podName, {
                 JOB_TOKEN: jobToken(podName),
-                JOB_NAME: name,
-                JOB_TASK: task.id,
-                JOB_ITERATIONS: String(iterations),
-                JOB_NUM_ENVS: String(numEnvs),
-                JOB_SEED: String(Math.floor(Math.random() * 1e6)),
-                JOB_MAX_SECONDS: String(maxMinutes * 60),
-                JOB_LINGER_SECONDS: String(LIMITS.lingerSeconds),
+                JOB_SESSION_UNTIL: String(Math.floor(until / 1000)),
+                JOB_IDLE_SECONDS: String(rules.idleMinutes * 60),
                 JOB_UPLOAD_URL: `${PUBLIC_URL}/api/gpu/upload?pod=${podName}`,
                 ACCEPT_EULA: "Y",
                 PRIVACY_CONSENT: "Y",
                 NVIDIA_DRIVER_CAPABILITIES: "all",
-            }, new Date(createdAt + reserveHours * 3600000));
-            const job: Job = {
-                id: pod.id, podName, name, task: task.id, iterations, numEnvs, maxMinutes,
-                gpu: pod.gpuLabel, costPerHr: pod.costPerHr || price,
-                role: owner ? "owner" : "visitor", client, createdAt, endedAt: null,
-                phase: "starting", iteration: 0, reward: null, note: null,
+            }, new Date(until + 10 * 60000));
+            const session: Session = {
+                id: pod.id, podName, gpu: pod.gpuLabel, costPerHr: pod.costPerHr || price,
+                role: owner ? "owner" : "visitor", client, createdAt, endedAt: null, until,
+                idleSeconds: rules.idleMinutes * 60, lastPing: createdAt, container: false, phase: "booting",
+                readyAt: null, idleEnds: null, current: null, note: null,
             };
-            try {
-                await writeJobs([job, ...jobs]);
-            } catch (error) {
-                await terminatePod(pod.id).catch(() => undefined);
-                throw error;
-            }
-            return job;
+            store.sessions.unshift(session);
+            return session;
         } catch (error) {
             if (error instanceof HttpError && error.message === "supply") continue;
             throw error;
@@ -482,17 +570,97 @@ export async function createJob(req: VercelRequest): Promise<Job> {
     throw new HttpError(409, "The free cards were taken in the meantime. Try again or pick another card.");
 }
 
-// ---------------------------------------------------------------------------
-// Talking to the job agent inside the pod
+/** Queue a training on a rented GPU (renting one first when no session is given). */
+export async function createJob(req: VercelRequest, store: Store): Promise<Job> {
+    const owner = isOwner(req);
+    const rules = owner ? LIMITS.owner : LIMITS.visitor;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const run = readRun(body, rules);
+    let session: Session;
+    if (typeof body.session === "string" && body.session) {
+        const found = store.sessions.find((candidate) => candidate.id === body.session);
+        if (!found || found.endedAt) throw new HttpError(410, "This rented GPU has ended. Pick another one.");
+        if (!mayControl(found, req)) throw new HttpError(403, "This GPU was rented by someone else.");
+        session = found;
+    } else {
+        session = await createSession(req, store);
+    }
+    const busy = store.jobs.filter((job) => job.session === session.id && !job.endedAt && !FINAL_PHASES.has(job.phase));
+    if (busy.length >= 3) throw new HttpError(429, "Three trainings are already waiting on this GPU.");
+    const job: Job = {
+        id: `${session.id}-${crypto.randomBytes(3).toString("hex")}`, podName: session.podName, session: session.id, dispatched: false,
+        seed: Math.floor(Math.random() * 1e6), name: run.name, task: run.task.id, iterations: run.iterations, numEnvs: run.numEnvs,
+        maxMinutes: run.maxMinutes, gpu: session.gpu, costPerHr: session.costPerHr, role: owner ? "owner" : "visitor",
+        client: clientHash(req), createdAt: Date.now(), endedAt: null, phase: "queued", iteration: 0, reward: null, note: null,
+    };
+    store.jobs.unshift(job);
+    await dispatch(store, session);
+    return job;
+}
 
-export async function agent(job: Job, path: string, init: RequestInit = {}): Promise<Response | null> {
+type AgentSession = {
+    phase: string; ready_at: number | null; current: string | null; idle_ends: number | null;
+    queue: string[]; error: string | null; ending_reason: string | null;
+};
+
+/** Ask the pod how it is doing, hand it queued trainings and (when `ping`) keep it on. Returns whether the store changed. */
+export async function dispatch(store: Store, session: Session, ping = false): Promise<boolean> {
+    if (session.endedAt) return false;
+    let changed = false;
+    const now = Date.now();
+    if (ping && now - session.lastPing > 90000) {
+        const response = await agent(session, "/keepalive", { method: "POST" });
+        if (response?.ok) { session.lastPing = now; changed = true; }
+    }
+    const response = await agent(session, "/session");
+    if (!response?.ok) return changed;
+    const live = await response.json() as AgentSession;
+    const before = JSON.stringify([session.phase, session.readyAt, session.current, session.idleEnds, session.note]);
+    session.phase = live.phase;
+    session.readyAt = live.ready_at ? live.ready_at * 1000 : null;
+    session.current = live.current;
+    session.idleEnds = live.idle_ends ? live.idle_ends * 1000 : null;
+    session.note = live.error ?? (live.ending_reason ? `Ending: ${live.ending_reason}` : null);
+    if (JSON.stringify([session.phase, session.readyAt, session.current, session.idleEnds, session.note]) !== before) changed = true;
+    if (live.phase === "ending" || live.phase === "failed") return changed;
+    for (const job of store.jobs.filter((item) => item.session === session.id && !item.dispatched && !item.endedAt).reverse()) {
+        const sent = await agent(session, "/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: job.id, task: job.task, iterations: job.iterations, num_envs: job.numEnvs, seed: job.seed ?? 1, max_seconds: job.maxMinutes * 60, name: job.name }),
+        });
+        if (!sent?.ok) break;
+        job.dispatched = true;
+        changed = true;
+    }
+    return changed;
+}
+
+/** End a rented GPU: the agent saves the last checkpoints and frees itself; the website makes sure. */
+export async function endSession(session: Session): Promise<void> {
+    const response = await agent(session, "/terminate", { method: "POST" });
+    if (!response?.ok) await terminatePod(session.id).catch(() => undefined);
+    session.endedAt = Date.now();
+    session.phase = "ended";
+    session.note = "Ended on request.";
+}
+
+// ---------------------------------------------------------------------------
+// Talking to the agent inside the pod
+
+export async function agent(target: Job | Session, path: string, init: RequestInit = {}): Promise<Response | null> {
+    const podId = "session" in target && target.session ? target.session : target.id;
     try {
-        const response = await fetch(`https://${job.id}-8000.proxy.runpod.net${path}`, {
+        const response = await fetch(`https://${podId}-8000.proxy.runpod.net${path}`, {
             ...init,
-            headers: { ...(init.headers ?? {}), "x-job-token": jobToken(job.podName) },
+            headers: { ...(init.headers ?? {}), "x-job-token": jobToken(target.podName) },
             signal: AbortSignal.timeout(8000),
         });
-        if (response.status === 404 && path === "/status") return null; // proxy: agent not up yet
+        if (response.status === 404 && (path.startsWith("/status") || path === "/session")) {
+            // The RunPod proxy answers 404 while the agent is not up yet; the agent itself answers JSON.
+            const type = response.headers.get("content-type") ?? "";
+            if (!type.includes("application/json")) return null;
+        }
         return response;
     } catch {
         return null;
@@ -505,6 +673,4 @@ export function findJob(jobs: Job[], id: unknown): Job {
     return job;
 }
 
-export function mayControl(job: Job, req: VercelRequest): boolean {
-    return isOwner(req) || job.client === clientHash(req);
-}
+export { podOf };

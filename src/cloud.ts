@@ -8,7 +8,13 @@ type Job = {
     id: string; name: string; task: string; iterations: number; numEnvs: number; maxMinutes: number;
     gpu: string; costPerHr: number; role: "owner" | "visitor"; createdAt: number; endedAt: number | null;
     phase: string; iteration: number; reward: number | null; note: string | null; cost: number;
-    hardDeadline: number; canControl: boolean;
+    hardDeadline: number; canControl: boolean; session: string | null;
+};
+/** A rented GPU that stays on for one training after another. */
+type Session = {
+    id: string; gpu: string; costPerHr: number; role: "owner" | "visitor"; createdAt: number; endedAt: number | null;
+    until: number; idleSeconds: number; container: boolean; phase: string; readyAt: number | null; idleEnds: number | null;
+    current: string | null; note: string | null; cost: number; now: number; queued: string[]; runs: number; canControl: boolean;
 };
 type Overview = {
     role: "owner" | "visitor";
@@ -16,7 +22,7 @@ type Overview = {
     tasks: Task[]; gpus: Gpu[];
     budget: { spent: number; visitors: number; remaining: number };
     account: { balance?: number; spendPerHour: number };
-    jobs: Job[]; configured: boolean;
+    jobs: Job[]; sessions: Session[]; configured: boolean;
 };
 type Metric = { iteration: number; reward_mean: number; seconds: number; fps: number };
 type Live = {
@@ -31,7 +37,7 @@ type Live = {
 const TOKEN_KEY = "mujocoweb-gpu-token";
 const FINAL = new Set(["completed", "failed", "stopped", "cancelled", "time_limit", "terminated"]);
 const PHASE_LABEL: Record<string, string> = {
-    starting: "Starting", booting: "Downloading Isaac image (usually 3–5 min)", isaac: "Starting Isaac Sim (about 1 min)",
+    starting: "Starting", queued: "Waiting for the rented GPU", booting: "Downloading Isaac image (usually 3–5 min)", isaac: "Starting Isaac Sim (about 1 min)",
     training: "Training", completed: "Completed", failed: "Failed", stopped: "Stopped",
     cancelled: "Cancelled", time_limit: "Time limit reached", terminated: "Ended",
 };
@@ -94,12 +100,16 @@ export async function cloudJobDetail(id: string): Promise<{ live: Live | null; s
 export type CloudAdapter = {
     role: "owner" | "visitor"; configured: boolean; jobs: Job[];
     tasks: string[]; envs: number[]; maxIterations: number; maxMinutes: number; setupMinutes: number;
+    sessions: Session[]; maxSessions: number; idleMinutes: number;
     gpuOptions(): HTMLElement[];
     costHint(gpu: string, minutes: number): string;
-    start(params: { task: string; gpu: string; iterations: number; numEnvs: number; maxMinutes: number; name: string }): Promise<Job>;
+    rent(gpu: string): Promise<Session>;
+    endSession(id: string): Promise<void>;
+    start(params: { task: string; session: string; iterations: number; numEnvs: number; maxMinutes: number; name: string }): Promise<Job>;
     cancel(id: string): Promise<void>;
+    refresh(): Promise<void>;
 };
-export type { Job as CloudJob };
+export type { Job as CloudJob, Session as CloudSession };
 
 export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLElement; setCloud(adapter: CloudAdapter): void }): void {
     // The panel sits permanently below the live simulation; without that spot it floats.
@@ -230,17 +240,28 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
     }
     function publishAdapter(data: Overview): void {
         progress?.setCloud({
-            role: data.role, configured: data.configured, jobs: data.jobs,
+            role: data.role, configured: data.configured, jobs: data.jobs, sessions: data.sessions ?? [],
+            maxSessions: data.limits.maxConcurrent, idleMinutes: (data.limits as { idleMinutes?: number }).idleMinutes ?? 20,
             tasks: data.tasks.map((task) => task.id), envs: data.limits.envs,
             maxIterations: data.limits.maxIterations, maxMinutes: data.limits.maxMinutes, setupMinutes: data.limits.setupMinutes,
             gpuOptions: () => [...gpuSelect.children].map((child) => child.cloneNode(true) as HTMLElement),
             costHint: costText,
+            async rent(gpu) {
+                const result = await api<{ session: Session }>("start", { method: "POST", body: JSON.stringify({ rent: true, gpu }) });
+                await refreshOverview();
+                return result.session;
+            },
+            async endSession(id) {
+                await api("cancel", { method: "POST", body: JSON.stringify({ session: id }) });
+                await refreshOverview();
+            },
             async start(params) {
                 const result = await api<{ job: Job }>("start", { method: "POST", body: JSON.stringify(params) });
                 await refreshOverview();
                 select(result.job.id);
                 return result.job;
             },
+            refresh: refreshOverview,
             async cancel(id) {
                 await api("cancel", { method: "POST", body: JSON.stringify({ id, mode: "stop" }) });
                 await refreshOverview();
@@ -480,7 +501,7 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
 
     async function refreshOverview(): Promise<void> {
         try {
-            overview = await api<Overview>("overview");
+            overview = await api<Overview>(`overview${document.visibilityState === "visible" ? "?ping=1" : ""}`);
             if (overview.role !== "owner" && token()) localStorage.removeItem(TOKEN_KEY);
             renderBudget(overview);
             if (!busy) renderForm(overview);
@@ -491,6 +512,17 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
             message.textContent = error instanceof Error ? error.message : "Could not load cloud jobs.";
         }
     }
+
+    // Keep-alive: a rented GPU stays on while this page is open and visible, even with the
+    // training panel collapsed or scrolled away; it frees itself some minutes after the page closes.
+    window.setInterval(() => {
+        if (document.visibilityState !== "visible" || !overview?.sessions?.some((session) => !session.endedAt && session.canControl)) return;
+        void api<Overview>("overview?lite=1&ping=1").then((data) => {
+            if (!overview) return;
+            overview = { ...overview, sessions: data.sessions, jobs: data.jobs, budget: data.budget };
+            publishAdapter(overview);
+        }).catch(() => undefined);
+    }, 60000);
 
     async function refreshDetail(): Promise<void> {
         if (!selected) return;

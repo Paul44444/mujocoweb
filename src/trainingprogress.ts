@@ -3,7 +3,7 @@
 // checkpoints drawn on the curve. A local checkpoint plays in the live simulation
 // with one click.
 
-import type { CloudAdapter, CloudJob } from "./cloud";
+import type { CloudAdapter, CloudJob, CloudSession } from "./cloud";
 
 type CloudDetail = { live: { metrics: { iteration: number; reward_mean: number }[]; checkpoints: string[] } | null; saved?: { name: string }[] };
 
@@ -164,7 +164,11 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     const message = el("p", "tp-message");
     message.setAttribute("aria-live", "polite");
 
-    root.append(head, start, message, body, tableBox);
+    // Rented RunPod GPUs ("units"): how far each one is, what it does, what it costs, and a way to give it back.
+    const units = el("div", "tp-units");
+    units.setAttribute("aria-label", "Rented RunPod GPUs");
+    units.hidden = true;
+    root.append(head, start, units, message, body, tableBox);
 
     let local: Series[] = [];
     let cloudJobs: CloudJob[] = [];
@@ -186,7 +190,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         return [...local, ...remote].sort((a, b) => b.createdAt - a.createdAt);
     }
     function cloudStub(job: CloudJob): Series {
-        return { key: `cloud:${job.id}`, source: "cloud", id: job.id, name: job.name, task: job.task, status: job.phase,
+        return { key: `cloud:${job.id}`, source: "cloud", id: job.id, name: job.name, task: job.task, status: job.phase === "queued" ? "waiting for the GPU" : job.phase,
             live: !job.endedAt, createdAt: job.createdAt, totalIterations: job.iterations, points: [], checkpoints: [],
             where: `RunPod · ${job.gpu} · ${job.cost < 0.01 ? "<0.01" : job.cost.toFixed(2)} $`, canStop: !job.endedAt && job.canControl };
     }
@@ -534,18 +538,23 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 gpus.push({ value: `runpod:${option.value}`, text: option.textContent ?? option.value, free: !option.disabled });
             }
         }
-        const usable = cloud !== null && cloud.configured && cloudTask;
-        if (!usable || !gpus.some((item) => item.free && item.value === targetValue)) targetValue = "local";
+        const mine = (cloud?.sessions ?? []).filter((item) => !item.endedAt && item.canControl);
+        if (!targetValue.startsWith("session:") || !mine.some((item) => `session:${item.id}` === targetValue) || !cloudTask) targetValue = "local";
         const items: HTMLElement[] = [];
         const heading = (text: string) => items.push(el("div", "tp-picker-heading", text));
         const note = (text: string) => items.push(el("div", "tp-picker-note", text));
-        const option = (value: string, text: string, enabled: boolean) => {
-            const button = el("button", "tp-picker-option", text);
+        const option = (value: string, text: string, enabled: boolean, extra = "") => {
+            const button = el("button", `tp-picker-option ${extra}`.trim(), text);
             button.type = "button";
             button.setAttribute("role", "option");
             button.setAttribute("aria-selected", String(value === targetValue));
             button.disabled = !enabled;
-            button.addEventListener("click", () => { targetValue = value; closeTargets(true); syncStartDefaults(); });
+            button.addEventListener("click", () => {
+                closeTargets(true);
+                if (value.startsWith("runpod:")) { void rent(value.slice(7), button.textContent ?? ""); return; }
+                targetValue = value;
+                syncStartDefaults();
+            });
             items.push(button);
         };
         heading("This PC");
@@ -557,25 +566,53 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             const names = cloud.tasks.map((id) => deps.taskName(id).split(" · ")[0]).join(", ");
             note(`"${deps.taskName(startTask.value).split(" · ")[0]}" cannot be trained on RunPod yet. In the cloud: ${names}.`);
         } else {
-            const free = gpus.filter((item) => item.free);
-            const busy = gpus.filter((item) => !item.free);
-            for (const item of free) option(item.value, item.text, true);
-            if (!free.length) note("No card is free for you right now — stock changes by the minute, try again shortly.");
-            if (busy.length) {
-                const toggle = el("button", "tp-picker-more", showBusy ? `Hide ${busy.length} cards that are not available now` : `Show ${busy.length} cards that are not available now`);
-                toggle.type = "button";
-                toggle.addEventListener("click", () => {
-                    showBusy = !showBusy;
-                    renderTargets(true);
-                    targetList.querySelector<HTMLButtonElement>(".tp-picker-more")?.focus();
-                });
-                items.push(toggle);
-                if (showBusy) for (const item of busy) option(item.value, item.text, false);
+            for (const item of mine) option(`session:${item.id}`, `${item.gpu} · ${sessionState(item)} · ${item.costPerHr.toFixed(2)} $/h`, true, "rented");
+            if (mine.length < cloud.maxSessions) {
+                note(`${mine.length ? "Rent another one: " : ""}The first start takes about 5–10 min (renting and loading Isaac). Then the GPU stays on while you work and trainings start like on this PC. It turns itself off ${cloud.idleMinutes} min after you stop using the site.`);
+                const free = gpus.filter((item) => item.free);
+                const busy = gpus.filter((item) => !item.free);
+                for (const item of free) option(item.value, item.text, true);
+                if (!free.length) note("No card is free for you right now — stock changes by the minute, try again shortly.");
+                if (busy.length) {
+                    const toggle = el("button", "tp-picker-more", showBusy ? `Hide ${busy.length} cards that are not available now` : `Show ${busy.length} cards that are not available now`);
+                    toggle.type = "button";
+                    toggle.addEventListener("click", () => {
+                        showBusy = !showBusy;
+                        renderTargets(true);
+                        targetList.querySelector<HTMLButtonElement>(".tp-picker-more")?.focus();
+                    });
+                    items.push(toggle);
+                    if (showBusy) for (const item of busy) option(item.value, item.text, false);
+                }
+            } else {
+                note(`At most ${cloud.maxSessions} rented GPU${cloud.maxSessions === 1 ? "" : "s"} at a time — end one below to rent another.`);
             }
         }
         targetList.replaceChildren(...items);
-        const chosen = targetValue === "local" ? "This PC · RTX 3060 (free)" : `RunPod · ${gpus.find((item) => item.value === targetValue)?.text ?? ""}`;
-        targetButton.textContent = chosen;
+        const session = targetSession();
+        targetButton.textContent = renting ? `Renting ${renting}…` : session ? `RunPod · ${session.gpu} · ${sessionState(session)}` : "This PC · RTX 3060 (free)";
+    }
+    let renting: string | null = null;
+    async function rent(gpu: string, label: string): Promise<void> {
+        if (!cloud || renting) return;
+        renting = label.split(" · ")[0];
+        renderTargets(true);
+        message.textContent = `Renting ${renting}…`;
+        try {
+            const session = await cloud.rent(gpu);
+            targetValue = `session:${session.id}`;
+            message.textContent = `Rented ${session.gpu} for ${session.costPerHr.toFixed(2)} $/h. It is starting now (about 5–10 min the first time) — press Start training whenever you like; the training waits for it.`;
+        } catch (error) {
+            message.textContent = error instanceof Error ? error.message : "Could not rent this GPU.";
+        } finally {
+            renting = null;
+            syncStartDefaults();
+            renderUnits();
+        }
+    }
+    function targetSession(): CloudSession | null {
+        if (!targetValue.startsWith("session:")) return null;
+        return cloud?.sessions.find((item) => `session:${item.id}` === targetValue && !item.endedAt) ?? null;
     }
     function openTargets(): void {
         renderTargets();
@@ -600,28 +637,28 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
         buttons[(at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
     });
-    function targetGpu(): string | null {
-        return targetValue.startsWith("runpod:") ? targetValue.slice(7) : null;
-    }
     function syncStartDefaults(): void {
         renderTargets();
         const task = LOCAL_TASKS.find((item) => item.id === startTask.value) ?? LOCAL_TASKS[0];
-        const gpu = targetGpu();
-        minutesLabel.hidden = gpu === null;
+        const session = targetSession();
+        minutesLabel.hidden = session === null;
         startButton.disabled = untrainable !== null;
         if (untrainable) {
             startHint.textContent = untrainable;
             return;
         }
         const keepEnvs = startEnvs.value;
-        const choices = gpu !== null && cloud ? cloud.envs : task.id === "cartpole" ? ENV_CHOICES : ENV_CHOICES.filter((value) => value <= 512);
+        const choices = session !== null && cloud ? cloud.envs : task.id === "cartpole" ? ENV_CHOICES : ENV_CHOICES.filter((value) => value <= 512);
         startEnvs.replaceChildren(...choices.map((value) => new Option(String(value), String(value))));
         startEnvs.value = choices.includes(Number(keepEnvs)) ? keepEnvs : String(choices.includes(task.envs) ? task.envs : choices.at(-1));
-        if (gpu !== null && cloud) {
+        if (session !== null && cloud) {
             startIterations.max = String(cloud.maxIterations);
             startMinutes.max = String(cloud.maxMinutes);
             if (Number(startMinutes.value) > cloud.maxMinutes) startMinutes.value = String(cloud.maxMinutes);
-            startHint.textContent = `${cloud.costHint(gpu, Number(startMinutes.value) || 0)}. Renting and downloading Isaac Lab takes a few minutes before the curve starts.`;
+            const ready = session.phase === "ready" || session.phase === "training";
+            startHint.textContent = ready
+                ? `Runs on the rented ${session.gpu} (${session.costPerHr.toFixed(2)} $/h while it is rented)${session.phase === "training" ? " after the training that is running there" : ""}; Isaac starts in well under a minute.`
+                : `The rented ${session.gpu} is still starting (${sessionState(session)}). A training you start now waits and begins by itself.`;
         } else {
             startIterations.max = "2000";
             startHint.textContent = task.id === "cartpole"
@@ -640,6 +677,89 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     setDefaultIterations();
     syncStartDefaults();
 
+    function minutesText(ms: number): string {
+        const minutes = Math.max(0, Math.round(ms / 60000));
+        return minutes < 1 ? "<1 min" : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+    }
+    /** Where a rented GPU is, from its own and RunPod's report; times are counted from the server's clock. */
+    function sessionStep(item: CloudSession): number {
+        if (item.endedAt || item.phase === "ended") return -1;
+        if (item.phase === "warming") return 2;
+        if (item.phase === "ready" || item.phase === "training") return 3;
+        return 1;
+    }
+    function sessionState(item: CloudSession): string {
+        const now = Date.now() - (clockSkew ?? 0);
+        if (item.endedAt || item.phase === "ended") return "ended";
+        if (item.phase === "ending") return "ending";
+        if (item.phase === "failed") return "failed";
+        if (item.phase === "training") return "training";
+        if (item.phase === "ready") return "ready";
+        if (item.phase === "warming") return `warming up Isaac · ${minutesText(now - item.createdAt)}`;
+        return `${item.container ? "loading Isaac" : "renting · downloading Isaac"} · ${minutesText(now - item.createdAt)}`;
+    }
+    let clockSkew: number | null = null;
+    function renderUnits(): void {
+        const list = (cloud?.sessions ?? []).filter((item) => item.canControl);
+        units.hidden = !list.length;
+        if (!list.length) { units.replaceChildren(); return; }
+        const first = list[0];
+        if (clockSkew === null) clockSkew = Date.now() - first.now;
+        const now = Date.now() - clockSkew;
+        const title = el("div", "tp-units-title");
+        title.append(el("strong", "", "RunPod GPUs"), el("span", "", "stay on while you work · turn themselves off when unused"));
+        const cards = list.map((item) => {
+            const step = sessionStep(item);
+            const card = el("article", `tp-unit ${step < 0 ? "ended" : step < 3 ? "starting" : item.phase === "training" ? "busy" : "ready"}`);
+            const chip = svg("svg", { viewBox: "0 0 32 32", class: "tp-unit-chip", "aria-hidden": "true" });
+            chip.append(svg("rect", { x: 7, y: 7, width: 18, height: 18, rx: 3 }), svg("rect", { x: 12, y: 12, width: 8, height: 8, rx: 1.5, class: "core" }));
+            for (const offset of [11, 16, 21]) {
+                chip.append(svg("line", { x1: offset, y1: 2, x2: offset, y2: 7 }), svg("line", { x1: offset, y1: 25, x2: offset, y2: 30 }),
+                    svg("line", { x1: 2, y1: offset, x2: 7, y2: offset }), svg("line", { x1: 25, y1: offset, x2: 30, y2: offset }));
+            }
+            const main = el("div", "tp-unit-main");
+            const top = el("div", "tp-unit-top");
+            top.append(el("strong", "", item.gpu), el("span", "tp-unit-state", sessionState(item)));
+            main.append(top);
+            if (step >= 0) {
+                const steps = el("ol", "tp-unit-steps");
+                ["Rented", "Loading Isaac", "Warm-up", "Ready"].forEach((label, index) => {
+                    const li = el("li", index < step || step === 3 ? "done" : index === step ? "active" : "", label);
+                    steps.append(li);
+                });
+                main.append(steps);
+            }
+            const facts: string[] = [];
+            const running = cloudJobs.find((job) => job.id === item.current);
+            if (running) facts.push(`training “${running.name}”`);
+            if (item.queued.length) facts.push(`${item.queued.length} waiting`);
+            facts.push(`on for ${minutesText((item.endedAt ?? now) - item.createdAt)}`, `${item.cost < 0.01 ? "<0.01" : item.cost.toFixed(2)} $ so far`, `${item.costPerHr.toFixed(2)} $/h`);
+            if (step >= 0 && item.idleEnds) facts.push(`turns off in ${minutesText(item.idleEnds - now)} if unused`);
+            if (step >= 0) facts.push(`ends at ${new Date(item.until + (clockSkew ?? 0)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} at the latest`);
+            if (item.note) facts.push(item.note);
+            main.append(el("small", "", facts.join(" · ")));
+            card.append(chip, main);
+            if (step >= 0) {
+                const end = el("button", "secondary-button tp-unit-end", "Give back");
+                end.type = "button";
+                end.dataset.tip = "Stop paying for this GPU now; saved checkpoints stay";
+                end.addEventListener("click", () => {
+                    if (!window.confirm(`Give back the rented ${item.gpu}? A running training stops; its saved checkpoints stay.`)) return;
+                    end.disabled = true;
+                    void cloud?.endSession(item.id).catch((error: unknown) => {
+                        message.textContent = error instanceof Error ? error.message : "Could not end the GPU.";
+                    });
+                });
+                card.append(end);
+            }
+            return card;
+        });
+        units.replaceChildren(title, ...cards);
+    }
+    window.setInterval(() => {
+        if (!units.hidden && deps.isVisible()) { renderUnits(); if (targetList.hidden) renderTargets(); }
+    }, 5000);
+
     function follow(key: string, task: string): void {
         filter = task;
         lastActiveKey = key;
@@ -648,12 +768,12 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     }
     start.addEventListener("submit", (event) => {
         event.preventDefault();
-        const gpu = targetGpu();
+        const session = targetSession();
         const task = startTask.value;
         const name = `${deps.taskName(task).split(" · ")[0]} ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
         startButton.disabled = true;
-        message.textContent = gpu === null ? "Starting the trainer on this PC…" : "Renting a RunPod GPU…";
-        const started: Promise<void> = gpu === null
+        message.textContent = session === null ? "Starting the trainer on this PC…" : `Sending the training to the rented ${session.gpu}…`;
+        const started: Promise<void> = session === null
             ? deps.request<{ id: string }>("/start", {
                 method: "POST",
                 body: JSON.stringify({
@@ -665,9 +785,11 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 follow(`local:${run.id}`, task);
                 return refreshLocal();
             })
-            : cloud!.start({ task, gpu, iterations: Number(startIterations.value) || 50, numEnvs: Number(startEnvs.value),
+            : cloud!.start({ task, session: session.id, iterations: Number(startIterations.value) || 50, numEnvs: Number(startEnvs.value),
                 maxMinutes: Number(startMinutes.value) || 15, name }).then((job) => {
-                message.textContent = `Rented ${job.gpu} for ${job.costPerHr.toFixed(2)} $/h. Downloading Isaac Lab takes a few minutes; then the curve starts.`;
+                message.textContent = job.phase === "queued" && !(session.phase === "ready")
+                    ? `Queued on ${job.gpu}: it starts by itself as soon as the GPU is ready.`
+                    : `Training sent to ${job.gpu} — the curve appears after the first iterations.`;
                 follow(`cloud:${job.id}`, task);
                 render();
             });
@@ -698,7 +820,9 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         setCloud(adapter: CloudAdapter): void {
             cloud = adapter;
             cloudJobs = adapter.jobs;
+            clockSkew = adapter.sessions[0] ? Date.now() - adapter.sessions[0].now : clockSkew;
             syncStartDefaults();
+            renderUnits();
             void refreshCloudChecked();
         },
         refresh(): void { void refreshLocal(); },

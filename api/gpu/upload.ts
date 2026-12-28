@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { put } from "@vercel/blob";
-import { CHECKPOINT_NAME, HttpError, MAX_SAVED_PER_JOB, checkpointPath, readJobs, savedCheckpoints, validJobToken } from "../_gpu.js";
+import { CHECKPOINT_NAME, HttpError, MAX_SAVED_PER_JOB, checkpointPath, readStore, savedCheckpoints, validJobToken } from "../_gpu.js";
 
 // The pod sends each finished checkpoint here, signed with its own job token,
 // so results survive after the GPU is freed. Raw bytes, at most 4 MB.
@@ -26,7 +26,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const name = String(req.query.name ?? "");
         if (!/^mjw-job-[0-9a-f]{12}$/.test(podName) || !CHECKPOINT_NAME.test(name)) throw new HttpError(400, "Invalid pod or file name.");
         if (!validJobToken(podName, String(req.headers["x-job-token"] ?? ""))) throw new HttpError(401, "Unauthorized.");
-        const job = (await readJobs()).find((item) => item.podName === podName);
+        // A rented GPU runs several trainings; the agent names the run it uploads for.
+        const run = String(req.query.run ?? "");
+        const jobs = (await readStore()).jobs.filter((item) => item.podName === podName);
+        const job = run ? jobs.find((item) => item.id === run) : jobs.find((item) => !item.session);
         if (!job) throw new HttpError(404, "Unknown job.");
         const saved = await savedCheckpoints(job.id);
         if (!saved.some((item) => item.name === name) && saved.length >= MAX_SAVED_PER_JOB) throw new HttpError(429, "Enough checkpoints saved for this job.");
