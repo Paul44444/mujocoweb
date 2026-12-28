@@ -90,7 +90,18 @@ export async function cloudJobDetail(id: string): Promise<{ live: Live | null; s
     return api(`job?id=${encodeURIComponent(id)}`);
 }
 
-export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLElement; setCloudJobs(jobs: Job[]): void }): void {
+/** What the unified training form needs from the RunPod side. */
+export type CloudAdapter = {
+    role: "owner" | "visitor"; configured: boolean; jobs: Job[];
+    tasks: string[]; envs: number[]; maxIterations: number; maxMinutes: number; setupMinutes: number;
+    gpuOptions(): HTMLElement[];
+    costHint(gpu: string, minutes: number): string;
+    start(params: { task: string; gpu: string; iterations: number; numEnvs: number; maxMinutes: number; name: string }): Promise<Job>;
+    cancel(id: string): Promise<void>;
+};
+export type { Job as CloudJob };
+
+export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLElement; setCloud(adapter: CloudAdapter): void }): void {
     // The panel sits permanently below the live simulation; without that spot it floats.
     const dock = document.querySelector<HTMLElement>("#cloudDock");
     const panel = el(dock ? "section" : "aside", dock ? "cloud-panel docked" : "training-panel cloud-panel");
@@ -178,9 +189,16 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
     const detail = el("section", "cloud-detail");
     detail.hidden = true;
 
-    const cloudHeading = el("div", "cloud-section-title cloud-part-title");
-    cloudHeading.append(el("strong", "", "Train on a rented RunPod GPU"));
-    panel.append(header, signInForm, signInStatus, ...(progress ? [progress.element] : []), cloudHeading, budget, intro, form, message, jobsHeading, jobsTable, detail);
+    if (progress) {
+        // One training form (progress chart) for this PC and RunPod; the RunPod
+        // specifics — budget, per-job logs, GPU load and costs — fold away below.
+        const cloudDetails = el("details", "cloud-part");
+        cloudDetails.append(el("summary", "", "RunPod details: budget, job logs, GPU load and costs"), budget, intro, message, jobsHeading, jobsTable, detail);
+        form.hidden = true;
+        panel.append(header, signInForm, signInStatus, progress.element, cloudDetails, form);
+    } else {
+        panel.append(header, signInForm, signInStatus, budget, intro, form, message, jobsHeading, jobsTable, detail);
+    }
 
     let overview: Overview | null = null;
     let selected: string | null = null;
@@ -190,23 +208,44 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
     let detailTimer: number | null = null;
     let busy = false;
 
-    function selectedGpuPrice(): number | null {
+    function selectedGpuPrice(gpuId = gpuSelect.value): number | null {
         if (!overview) return null;
         const allowed = overview.gpus.filter((gpu) => gpu.allowed);
         const autoMax = overview.limits.autoMaxPrice ?? 0.35;
-        const chosen = gpuSelect.value === "auto"
+        const chosen = gpuId === "auto"
             ? allowed.filter((gpu) => (gpu.price ?? 99) <= autoMax).sort((a, b) => (a.price ?? 99) - (b.price ?? 99))[0]
-            : allowed.find((gpu) => gpu.id === gpuSelect.value);
+            : allowed.find((gpu) => gpu.id === gpuId);
         return chosen?.price ?? null;
     }
 
-    function updateCostHint(): void {
-        const price = selectedGpuPrice();
-        const minutes = Number(minutesInput.value) || 0;
+    function costText(gpuId: string, minutes: number): string {
+        const price = selectedGpuPrice(gpuId);
         const setup = overview?.limits.setupMinutes ?? 25;
-        costHint.textContent = price === null
-            ? (gpuSelect.value === "auto" ? "No small card is free right now — pick a free card from the list (owner) or try again soon." : "This card is not free right now.")
+        return price === null
+            ? (gpuId === "auto" ? "No small card is free right now — pick a free card from the list (owner) or try again soon." : "This card is not free right now.")
             : `≈ ${price.toFixed(2)} $/h · at most ≈ ${dollars(price * (minutes + setup + 3) / 60)} for this job (incl. up to ${setup} min setup)`;
+    }
+    function updateCostHint(): void {
+        costHint.textContent = costText(gpuSelect.value, Number(minutesInput.value) || 0);
+    }
+    function publishAdapter(data: Overview): void {
+        progress?.setCloud({
+            role: data.role, configured: data.configured, jobs: data.jobs,
+            tasks: data.tasks.map((task) => task.id), envs: data.limits.envs,
+            maxIterations: data.limits.maxIterations, maxMinutes: data.limits.maxMinutes, setupMinutes: data.limits.setupMinutes,
+            gpuOptions: () => [...gpuSelect.children].map((child) => child.cloneNode(true) as HTMLElement),
+            costHint: costText,
+            async start(params) {
+                const result = await api<{ job: Job }>("start", { method: "POST", body: JSON.stringify(params) });
+                await refreshOverview();
+                select(result.job.id);
+                return result.job;
+            },
+            async cancel(id) {
+                await api("cancel", { method: "POST", body: JSON.stringify({ id, mode: "stop" }) });
+                await refreshOverview();
+            },
+        });
     }
 
     function renderForm(data: Overview): void {
@@ -442,12 +481,12 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
     async function refreshOverview(): Promise<void> {
         try {
             overview = await api<Overview>("overview");
-            progress?.setCloudJobs(overview.jobs);
             if (overview.role !== "owner" && token()) localStorage.removeItem(TOKEN_KEY);
             renderBudget(overview);
             if (!busy) renderForm(overview);
             renderJobs(overview);
             renderDetail();
+            publishAdapter(overview);
         } catch (error) {
             message.textContent = error instanceof Error ? error.message : "Could not load cloud jobs.";
         }

@@ -3,7 +3,8 @@
 // checkpoints drawn on the curve. A local checkpoint plays in the live simulation
 // with one click.
 
-export type CloudJobRef = { id: string; name: string; task: string; phase: string; endedAt: number | null; createdAt: number; iteration: number };
+import type { CloudAdapter, CloudJob } from "./cloud";
+
 type CloudDetail = { live: { metrics: { iteration: number; reward_mean: number }[]; checkpoints: string[] } | null; saved?: { name: string }[] };
 
 type LocalRun = {
@@ -30,6 +31,7 @@ type Series = {
     key: string; source: "local" | "cloud"; id: string; name: string; task: string;
     status: string; live: boolean; createdAt: number; totalIterations: number | null;
     points: Point[]; checkpoints: Checkpoint[];
+    where: string; canStop: boolean;
 };
 
 // Categorical slots 1–4, dark steps (validated on the panel surface #121216).
@@ -76,7 +78,7 @@ function formatValue(value: number): string {
     return magnitude >= 100 ? value.toFixed(0) : magnitude >= 10 ? value.toFixed(1) : value.toFixed(2);
 }
 
-export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTMLElement; setCloudJobs(jobs: CloudJobRef[]): void; refresh(): void; setTask(engine: string, task: string): void } {
+export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTMLElement; setCloud(adapter: CloudAdapter): void; refresh(): void; setTask(engine: string, task: string): void } {
     const root = el("section", "tp");
     root.setAttribute("aria-label", "Training progress");
 
@@ -109,11 +111,19 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     startIterations.setAttribute("aria-label", "Iterations");
     const startEnvs = el("select", "tp-select");
     startEnvs.setAttribute("aria-label", "Parallel environments");
+    const startTarget = el("select", "tp-select tp-target");
+    startTarget.setAttribute("aria-label", "Where to train");
+    const startMinutes = el("input", "tp-number");
+    startMinutes.type = "number";
+    startMinutes.min = "3";
+    startMinutes.value = "15";
+    startMinutes.setAttribute("aria-label", "Time limit in minutes");
     const startButton = el("button", "apply-button", "Start training");
     startButton.type = "submit";
     const startHint = el("span", "tp-hint");
     const label = (text: string, input: HTMLElement) => { const wrapper = el("label", "", text); wrapper.append(input); return wrapper; };
-    start.append(label("Task", startTask), label("Iterations", startIterations), label("Parallel envs", startEnvs), startButton, startHint);
+    const minutesLabel = label("Time limit (min)", startMinutes);
+    start.append(label("Task", startTask), label("Where", startTarget), label("Iterations", startIterations), label("Parallel envs", startEnvs), minutesLabel, startButton, startHint);
 
     const body = el("div", "tp-body");
     const runList = el("div", "tp-runs");
@@ -121,6 +131,11 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     runList.setAttribute("aria-label", "Training runs");
     const chartWrap = el("div", "tp-chart");
     const chart = svg("svg", { viewBox: "0 0 760 292", role: "img" });
+    let chartWidth = 760;
+    new ResizeObserver(() => {
+        const width = Math.max(420, Math.round(chartWrap.clientWidth));
+        if (Math.abs(width - chartWidth) > 8) { chartWidth = width; renderChart(allSeries()); }
+    }).observe(chartWrap);
     const tooltip = el("div", "tp-tooltip");
     tooltip.hidden = true;
     const legend = el("div", "tp-legend");
@@ -138,7 +153,8 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     root.append(head, start, message, body, tableBox);
 
     let local: Series[] = [];
-    let cloudJobs: CloudJobRef[] = [];
+    let cloudJobs: CloudJob[] = [];
+    let cloud: CloudAdapter | null = null;
     const cloudDetails = new Map<string, { series: Series; fetchedAt: number }>();
     const checked = new Map<string, number>(); // series key -> color slot (follows the run, never its rank)
     let metric: "reward" | "loss" = "reward";
@@ -149,12 +165,16 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     let busyPlay = false;
 
     function allSeries(): Series[] {
-        const cloud = cloudJobs.map((job) => cloudDetails.get(job.id)?.series ?? cloudStub(job));
-        return [...local, ...cloud].sort((a, b) => b.createdAt - a.createdAt);
+        const remote = cloudJobs.map((job) => {
+            const cached = cloudDetails.get(job.id)?.series;
+            return cached ? { ...cloudStub(job), points: cached.points, checkpoints: cached.checkpoints } : cloudStub(job);
+        });
+        return [...local, ...remote].sort((a, b) => b.createdAt - a.createdAt);
     }
-    function cloudStub(job: CloudJobRef): Series {
+    function cloudStub(job: CloudJob): Series {
         return { key: `cloud:${job.id}`, source: "cloud", id: job.id, name: job.name, task: job.task, status: job.phase,
-            live: !job.endedAt, createdAt: job.createdAt, totalIterations: null, points: [], checkpoints: [] };
+            live: !job.endedAt, createdAt: job.createdAt, totalIterations: job.iterations, points: [], checkpoints: [],
+            where: `RunPod · ${job.gpu} · ${job.cost < 0.01 ? "<0.01" : job.cost.toFixed(2)} $`, canStop: !job.endedAt && job.canControl };
     }
     function localSeries(run: LocalRun): Series {
         const numbers = run.checkpoints.map(checkpointNumber).filter((value): value is number => value !== null);
@@ -171,7 +191,8 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             : stamp ? new Date(+stamp[1], +stamp[2] - 1, +stamp[3], +stamp[4], +stamp[5], +stamp[6]).getTime() : 0;
         const status = run.status.status ?? "unknown";
         return { key: `local:${run.id}`, source: "local", id: run.id, name: run.config.name || run.id, task: run.config.isaac_task || "state",
-            status, live: LIVE.has(status), createdAt, totalIterations: run.config.iterations ?? null, points, checkpoints };
+            status, live: LIVE.has(status), createdAt, totalIterations: run.config.iterations ?? null, points, checkpoints,
+            where: "This PC", canStop: LIVE.has(status) };
     }
 
     async function refreshLocal(): Promise<void> {
@@ -213,7 +234,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         for (const job of cloudJobs) {
             if (!checked.has(`cloud:${job.id}`)) continue;
             const cached = cloudDetails.get(job.id);
-            if (cached && (job.endedAt ? true : now - cached.fetchedAt < 9000)) continue;
+            if (cached && (cached.fetchedAt === Number.POSITIVE_INFINITY || now - cached.fetchedAt < 9000)) continue;
             try {
                 const detail = await deps.cloudJob(job.id);
                 const points = (detail.live?.metrics ?? []).map((item) => ({ x: item.iteration, reward: item.reward_mean, loss: null }));
@@ -225,6 +246,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                     .map((item) => ({ x: Math.min(Math.max(1, item.n + 1), maxX), name: item.name, id: `${job.id}/${item.name}`, playable: false }))
                     .sort((a, b) => a.x - b.x);
                 cloudDetails.set(job.id, { fetchedAt: now, series: { ...cloudStub(job), points, checkpoints } });
+                if (job.endedAt) cloudDetails.get(job.id)!.fetchedAt = Number.POSITIVE_INFINITY;
             } catch { /* keep the stub; the cloud panel shows the error */ }
         }
         render();
@@ -269,20 +291,23 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             const text = el("span", "tp-run-text");
             const name = el("span", "tp-run-name", item.name);
             const last = item.points.at(-1);
-            const where = item.source === "local" ? "This PC" : "RunPod";
+            const where = item.where;
             const progress = item.live
                 ? `● ${item.status} · it ${last?.x ?? 0}${item.totalIterations ? `/${item.totalIterations}` : ""}`
                 : `${item.status}${last ? ` · ${last.x} it · reward ${formatValue(last.reward)}` : ""}`;
             text.append(name, el("span", `tp-run-meta${item.live ? " live" : ""}`, `${where} · ${filter ? "" : `${deps.taskName(item.task)} · `}${progress}`));
             row.append(box, key, text);
-            if (item.live && item.source === "local") {
+            if (item.canStop) {
                 const stop = el("button", "tp-stop", "Stop");
                 stop.type = "button";
                 stop.dataset.tip = "Cancel this training run (checkpoints so far are kept)";
                 stop.addEventListener("click", (event) => {
                     event.preventDefault();
-                    if (!confirm(`Cancel training "${item.name}"? Checkpoints saved so far are kept.`)) return;
-                    void deps.request(`/runs/${encodeURIComponent(item.id)}/cancel`, { method: "POST" })
+                    if (!confirm(`Stop training "${item.name}"? Checkpoints saved so far are kept${item.source === "cloud" ? "; the RunPod GPU is released afterwards" : ""}.`)) return;
+                    const stopping = item.source === "cloud"
+                        ? cloud!.cancel(item.id)
+                        : deps.request(`/runs/${encodeURIComponent(item.id)}/cancel`, { method: "POST" }).then(() => undefined);
+                    void stopping
                         .then(() => refreshLocal())
                         .catch((error: unknown) => { message.textContent = error instanceof Error ? error.message : "Could not cancel."; });
                 });
@@ -316,7 +341,9 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             return;
         }
         empty.hidden = true;
-        const W = 760, H = 292, left = 52, right = 18, top = 14, bottom = 44;
+        // Real pixel width: text and marks keep their size on wide screens.
+        const W = chartWidth, H = 292, left = 52, right = 18, top = 14, bottom = 44;
+        chart.setAttribute("viewBox", `0 0 ${W} ${H}`);
         const width = W - left - right, height = H - top - bottom;
         const maxX = Math.max(2, ...shown.map((item) => Math.max(item.points.at(-1)?.x ?? 1, item.totalIterations && item.live ? item.totalIterations : 0)));
         let minY = Math.min(...values), maxY = Math.max(...values);
@@ -483,44 +510,100 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     }
 
     let untrainable: string | null = null; // the selected task cannot be trained here (reason)
+    function renderTargets(): void {
+        if (document.activeElement === startTarget) return; // never rebuild an open dropdown
+        const keep = startTarget.value || "local";
+        const localOption = new Option("This PC · RTX 3060 (free)", "local");
+        const options: HTMLElement[] = [localOption];
+        const group = document.createElement("optgroup");
+        const cloudTask = cloud?.tasks.includes(startTask.value) ?? false;
+        group.label = !cloud ? "RunPod cloud GPU (loading…)" : !cloud.configured ? "RunPod (not configured)"
+            : cloudTask ? "RunPod cloud GPU · rented per minute" : "RunPod (this task is not available in the cloud)";
+        for (const child of cloud?.gpuOptions() ?? []) {
+            for (const option of child instanceof HTMLOptGroupElement ? [...child.querySelectorAll("option")] : [child as HTMLOptionElement]) {
+                const copy = new Option(`RunPod · ${option.textContent}`, `runpod:${option.value}`);
+                copy.disabled = option.disabled || !cloudTask || !cloud!.configured;
+                group.append(copy);
+            }
+        }
+        if (group.children.length || !cloud) options.push(group);
+        startTarget.replaceChildren(...options);
+        const keepOption = [...startTarget.options].find((option) => option.value === keep && !option.disabled);
+        startTarget.value = keepOption ? keep : "local";
+    }
+    function targetGpu(): string | null {
+        return startTarget.value.startsWith("runpod:") ? startTarget.value.slice(7) : null;
+    }
     function syncStartDefaults(): void {
+        renderTargets();
         const task = LOCAL_TASKS.find((item) => item.id === startTask.value) ?? LOCAL_TASKS[0];
+        const gpu = targetGpu();
+        minutesLabel.hidden = gpu === null;
         startButton.disabled = untrainable !== null;
         if (untrainable) {
             startHint.textContent = untrainable;
             return;
         }
-        startIterations.value = String(task.iterations);
-        const choices = task.id === "cartpole" ? ENV_CHOICES : ENV_CHOICES.filter((value) => value <= 512);
+        const keepEnvs = startEnvs.value;
+        const choices = gpu !== null && cloud ? cloud.envs : task.id === "cartpole" ? ENV_CHOICES : ENV_CHOICES.filter((value) => value <= 512);
         startEnvs.replaceChildren(...choices.map((value) => new Option(String(value), String(value))));
-        startEnvs.value = String(task.envs);
-        startHint.textContent = task.id === "cartpole"
-            ? "Learns to balance in about a minute, including ~25 s trainer start."
-            : "Robot tasks need much longer (tens of minutes to hours) for a clear result.";
+        startEnvs.value = choices.includes(Number(keepEnvs)) ? keepEnvs : String(choices.includes(task.envs) ? task.envs : choices.at(-1));
+        if (gpu !== null && cloud) {
+            startIterations.max = String(cloud.maxIterations);
+            startMinutes.max = String(cloud.maxMinutes);
+            if (Number(startMinutes.value) > cloud.maxMinutes) startMinutes.value = String(cloud.maxMinutes);
+            startHint.textContent = `${cloud.costHint(gpu, Number(startMinutes.value) || 0)}. Renting and downloading Isaac Lab takes a few minutes before the curve starts.`;
+        } else {
+            startIterations.max = "2000";
+            startHint.textContent = task.id === "cartpole"
+                ? "Free on the home GPU. Learns to balance in about a minute, including ~25 s trainer start."
+                : "Free on the home GPU. Robot tasks need much longer (tens of minutes to hours) for a clear result.";
+        }
     }
-    startTask.addEventListener("change", () => { untrainable = null; syncStartDefaults(); });
+    function setDefaultIterations(): void {
+        const task = LOCAL_TASKS.find((item) => item.id === startTask.value) ?? LOCAL_TASKS[0];
+        startIterations.value = String(task.iterations);
+    }
+    startTask.addEventListener("change", () => { untrainable = null; setDefaultIterations(); syncStartDefaults(); });
+    startTarget.addEventListener("change", syncStartDefaults);
+    startMinutes.addEventListener("input", syncStartDefaults);
     const currentTrainable = LOCAL_TASKS.find((item) => item.id === deps.currentTask());
     startTask.value = currentTrainable?.id ?? "cartpole";
+    setDefaultIterations();
     syncStartDefaults();
+
+    function follow(key: string, task: string): void {
+        filter = task;
+        lastActiveKey = key;
+        if (checked.size >= MAX_COMPARE) checked.delete(checked.keys().next().value!); // drop the oldest comparison
+        check(key);
+    }
     start.addEventListener("submit", (event) => {
         event.preventDefault();
+        const gpu = targetGpu();
+        const task = startTask.value;
+        const name = `${deps.taskName(task).split(" · ")[0]} ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
         startButton.disabled = true;
-        message.textContent = "Starting the trainer on this PC…";
-        void deps.request<{ id: string }>("/start", {
-            method: "POST",
-            body: JSON.stringify({
-                engine: "isaaclab", isaac_task: startTask.value, iterations: Number(startIterations.value) || 60,
-                num_envs: Number(startEnvs.value), name: `${deps.taskName(startTask.value).split(" · ")[0]} ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
-                seed: Math.floor(Math.random() * 100000),
-            }),
-        }).then((run) => {
-            message.textContent = "Training started — the curve appears after the first iteration.";
-            filter = startTask.value;
-            lastActiveKey = `local:${run.id}`;
-            if (checked.size >= MAX_COMPARE) checked.delete(checked.keys().next().value!); // drop the oldest comparison
-            check(lastActiveKey);
-            return refreshLocal();
-        }).catch((error: unknown) => {
+        message.textContent = gpu === null ? "Starting the trainer on this PC…" : "Renting a RunPod GPU…";
+        const started: Promise<void> = gpu === null
+            ? deps.request<{ id: string }>("/start", {
+                method: "POST",
+                body: JSON.stringify({
+                    engine: "isaaclab", isaac_task: task, iterations: Number(startIterations.value) || 60,
+                    num_envs: Number(startEnvs.value), name, seed: Math.floor(Math.random() * 100000),
+                }),
+            }).then((run) => {
+                message.textContent = "Training started on this PC — the curve appears after the first iteration.";
+                follow(`local:${run.id}`, task);
+                return refreshLocal();
+            })
+            : cloud!.start({ task, gpu, iterations: Number(startIterations.value) || 50, numEnvs: Number(startEnvs.value),
+                maxMinutes: Number(startMinutes.value) || 15, name }).then((job) => {
+                message.textContent = `Rented ${job.gpu} for ${job.costPerHr.toFixed(2)} $/h. Downloading Isaac Lab takes a few minutes; then the curve starts.`;
+                follow(`cloud:${job.id}`, task);
+                render();
+            });
+        void started.catch((error: unknown) => {
             message.textContent = error instanceof Error ? error.message : "Could not start training.";
         }).finally(() => { startButton.disabled = untrainable !== null; });
     });
@@ -544,8 +627,10 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     void refreshLocal();
     return {
         element: root,
-        setCloudJobs(jobs: CloudJobRef[]): void {
-            cloudJobs = jobs;
+        setCloud(adapter: CloudAdapter): void {
+            cloud = adapter;
+            cloudJobs = adapter.jobs;
+            syncStartDefaults();
             void refreshCloudChecked();
         },
         refresh(): void { void refreshLocal(); },
@@ -555,7 +640,10 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             untrainable = engine !== "isaaclab"
                 ? "MuJoCo tasks are trained in the Policy training panel (toolbar)."
                 : trainable ? null : `${deps.taskName(task)} is playback-only (scripted or reference controller) — there is no training objective for it yet.`;
-            if (trainable) startTask.value = task;
+            if (trainable && startTask.value !== task) {
+                startTask.value = task;
+                setDefaultIterations();
+            }
             syncStartDefaults();
             if (engine !== "isaaclab" || filter === task) return;
             filter = task;

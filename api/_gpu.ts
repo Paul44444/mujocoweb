@@ -61,6 +61,7 @@ export type GpuOffer = {
 
 export const TASKS = [
     { id: "state", label: "Franka lifts a cube", detail: "Isaac Lab · RSL-RL PPO · state observations (neural policy)" },
+    { id: "cartpole", label: "Cart-pole balance (quick)", detail: "Isaac Lab · RSL-RL PPO · learns in about a minute once Isaac has started" },
 ];
 
 const IMAGE = process.env.GPU_IMAGE ?? "nvcr.io/nvidia/isaac-lab:2.2.0";

@@ -3147,3 +3147,5 @@ body.panel-open {
 .tp-table table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: .8rem; }
 .tp-table th, .tp-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #27272a; color: #d4d4d8; }
 .tp-table th { color: #a1a1aa; font-weight: 600; }
+.tp-start label[hidden] { display: none; }
+.tp-target { width: 260px; max-width: 100%; }
