@@ -577,16 +577,38 @@ export function initCloud(button: HTMLButtonElement): void {
     if (dock) {
         // Always shown; it only polls while it is on screen.
         closeButton.hidden = true;
+        // Collapsible like the task board; collapsed it shows only its header and stops polling.
+        const toggle = el("button", "task-board-toggle");
+        toggle.type = "button";
+        toggle.dataset.tip = "Collapse or expand the cloud panel";
+        headerActions.append(toggle);
         let visible = false;
+        let collapsed = localStorage.getItem("mjw-cloud-collapsed") === "1";
+        const sync = () => {
+            panel.classList.toggle("collapsed", collapsed);
+            toggle.textContent = collapsed ? "▸" : "▾";
+            toggle.setAttribute("aria-expanded", String(!collapsed));
+            setOpen(visible && !collapsed);
+            panel.hidden = false;
+        };
+        const setCollapsed = (value: boolean) => {
+            collapsed = value;
+            try { localStorage.setItem("mjw-cloud-collapsed", value ? "1" : "0"); } catch { /* ignore */ }
+            sync();
+        };
+        toggle.addEventListener("click", () => setCollapsed(!collapsed));
+        sync();
         new IntersectionObserver((entries) => {
             const now = entries.some((entry) => entry.isIntersecting);
             if (now !== visible) {
                 visible = now;
-                setOpen(now);
-                panel.hidden = false;
+                sync();
             }
         }, { rootMargin: "200px" }).observe(panel);
-        button.addEventListener("click", () => panel.scrollIntoView({ behavior: "smooth", block: "start" }));
+        button.addEventListener("click", () => {
+            if (collapsed) setCollapsed(false);
+            panel.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
     } else {
         button.addEventListener("click", () => setOpen(panel.hidden === true));
         closeButton.addEventListener("click", () => setOpen(false));

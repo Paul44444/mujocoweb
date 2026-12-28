@@ -3083,3 +3083,8 @@ body.panel-open {
 }
 .editor-task-note { margin: 4px 0; font-size: 0.7rem; color: #a1a1aa; }
 .editor-tree-all > summary { cursor: pointer; color: #a1a1aa; font-size: 0.74rem; font-weight: 700; padding: 3px 0; }
+/* Docked cloud panel collapsed: header only, like the task board. */
+.cloud-panel.docked.collapsed > :not(.training-panel-header) { display: none !important; }
+.cloud-panel.docked.collapsed { padding-bottom: 14px; }
+.training-panel-header > .cloud-header-actions { display: flex; align-items: center; gap: 8px; }
+.cloud-role:empty { display: none; }
