@@ -1519,12 +1519,13 @@ async function selectIsaacTask(task: IsaacTask): Promise<void> {
     resetSimulationForConfiguration();
     applyConfiguration();
     setStatus(`Switching to ${isaacTaskName(task)}…`, "connecting");
-    placeholderMessage.textContent = "Isaac Lab is restarting for the selected task… usually about 30–60 seconds";
+    placeholderMessage.textContent = "Isaac Lab is loading the selected task… usually a few seconds";
     try {
-        await trainingRequest<{task: IsaacTask; restarting: boolean}>("/isaac-task", {
+        const switchResult = await trainingRequest<{task: IsaacTask; restarting: boolean}>("/isaac-task", {
             method: "POST",
             body: JSON.stringify({task}),
         });
+        if (switchResult.restarting) placeholderMessage.textContent = "Isaac Lab is restarting for the selected task… usually about 30–60 seconds";
         const deadline = Date.now() + 180_000;
         while (Date.now() < deadline) {
             const result = await trainingRequest<{task: IsaacTask; worker?: {status?: string; task?: IsaacTask; error?: string}}>("/isaac-task");
@@ -1540,7 +1541,7 @@ async function selectIsaacTask(task: IsaacTask): Promise<void> {
             if (result.worker?.status === "failed" || result.worker?.status === "error") {
                 throw new Error(result.worker.error || "Isaac Lab could not start the selected task.");
             }
-            await new Promise((resolve) => window.setTimeout(resolve, 1500));
+            await new Promise((resolve) => window.setTimeout(resolve, 400));
         }
         throw new Error("Isaac Lab did not become ready within three minutes.");
     } catch (error) {

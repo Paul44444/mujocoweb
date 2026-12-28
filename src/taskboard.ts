@@ -21,8 +21,8 @@ const ROWS: Row[] = [
         engine: "NVIDIA Isaac Lab",
         description: "Franka arm lifting a cube on a plain table.",
         tiles: [
-            {engine: "isaaclab", task: "state", title: "Cube Lift · State", detail: "PPO policy with exact object state", estimateSec: 45, tags: ["PPO"]},
-            {engine: "isaaclab", task: "vision", title: "Cube Lift · Vision", detail: "Stereo RGB pose estimate instead of state", basedOn: "Cube Lift · State", estimateSec: 40, tags: ["Vision"]},
+            {engine: "isaaclab", task: "state", title: "Cube Lift · State", detail: "PPO policy with exact object state", estimateSec: 8, tags: ["PPO"]},
+            {engine: "isaaclab", task: "vision", title: "Cube Lift · Vision", detail: "Stereo RGB pose estimate instead of state", basedOn: "Cube Lift · State", estimateSec: 8, tags: ["Vision"]},
         ],
     },
     {
@@ -30,11 +30,11 @@ const ROWS: Row[] = [
         engine: "NVIDIA Isaac Lab",
         description: "Test tube and twelve-hole rack on the lab table.",
         tiles: [
-            {engine: "isaaclab", task: "labware_lift", title: "Stage 1 · Lift test tube", detail: "Reach, grasp and raise", estimateSec: 40, tags: ["PPO"]},
-            {engine: "isaaclab", task: "graspgen", title: "GraspGenX tube pick", detail: "Pretrained grasp generator + IK", basedOn: "Stage 1 · Lift test tube", estimateSec: 35, tags: ["Pretrained"]},
-            {engine: "isaaclab", task: "labware", title: "Stage 2 · Place in rack", detail: "Lift and place into the rack", basedOn: "Stage 1 · Lift test tube", estimateSec: 35, tags: ["PPO"]},
-            {engine: "isaaclab", task: "rack_insert", title: "Upright tube → rack hole", detail: "Exact rack mesh with real holes", estimateSec: 35, tags: ["IK", "PPO"]},
-            {engine: "isaaclab", task: "rack_vision", title: "Vision · Tube → rack", detail: "RGB-D markers, no truth pose", basedOn: "Upright tube → rack hole", estimateSec: 35, tags: ["Vision", "IK"]},
+            {engine: "isaaclab", task: "labware_lift", title: "Stage 1 · Lift test tube", detail: "Reach, grasp and raise", estimateSec: 8, tags: ["PPO"]},
+            {engine: "isaaclab", task: "graspgen", title: "GraspGenX tube pick", detail: "Pretrained grasp generator + IK", basedOn: "Stage 1 · Lift test tube", estimateSec: 8, tags: ["Pretrained"]},
+            {engine: "isaaclab", task: "labware", title: "Stage 2 · Place in rack", detail: "Lift and place into the rack", basedOn: "Stage 1 · Lift test tube", estimateSec: 8, tags: ["PPO"]},
+            {engine: "isaaclab", task: "rack_insert", title: "Upright tube → rack hole", detail: "Exact rack mesh with real holes", estimateSec: 8, tags: ["IK", "PPO"]},
+            {engine: "isaaclab", task: "rack_vision", title: "Vision · Tube → rack", detail: "RGB-D markers, no truth pose", basedOn: "Upright tube → rack hole", estimateSec: 8, tags: ["Vision", "IK"]},
         ],
     },
     {
@@ -42,8 +42,8 @@ const ROWS: Row[] = [
         engine: "NVIDIA Isaac Lab",
         description: "Five-tube rack next to an articulated CO₂ incubator.",
         tiles: [
-            {engine: "isaaclab", task: "rack_five", title: "Five tubes + incubator", detail: "Scene preview with physical door", estimateSec: 35, tags: ["Preview"]},
-            {engine: "isaaclab", task: "incubator", title: "Rack → incubator", detail: "Tube into the incubator, door closes", basedOn: "Five tubes + incubator", estimateSec: 35, tags: ["IK"]},
+            {engine: "isaaclab", task: "rack_five", title: "Five tubes + incubator", detail: "Scene preview with physical door", estimateSec: 8, tags: ["Preview"]},
+            {engine: "isaaclab", task: "incubator", title: "Rack → incubator", detail: "Tube into the incubator, door closes", basedOn: "Five tubes + incubator", estimateSec: 8, tags: ["IK"]},
         ],
     },
     {
@@ -51,8 +51,8 @@ const ROWS: Row[] = [
         engine: "NVIDIA Isaac Lab",
         description: "Full laboratory with furniture and equipment.",
         tiles: [
-            {engine: "isaaclab", task: "cell_lab", title: "Cube lift in the lab", detail: "Physical-contact IK cube lift", estimateSec: 55, tags: ["IK"]},
-            {engine: "isaaclab", task: "cell_lab_incubator", title: "Tube → incubator", detail: "Rack tube into the two-door incubator", basedOn: "Cube lift in the lab", estimateSec: 55, tags: ["IK"]},
+            {engine: "isaaclab", task: "cell_lab", title: "Cube lift in the lab", detail: "Physical-contact IK cube lift", estimateSec: 15, tags: ["IK"]},
+            {engine: "isaaclab", task: "cell_lab_incubator", title: "Tube → incubator", detail: "Rack tube into the two-door incubator", basedOn: "Cube lift in the lab", estimateSec: 15, tags: ["IK"]},
         ],
     },
     {
@@ -68,7 +68,7 @@ const ROWS: Row[] = [
     },
 ];
 
-const STORAGE_KEY = "mjw-task-load-seconds";
+const STORAGE_KEY = "mjw-task-load-seconds-v2"; // v2: warm in-process Isaac switching
 const OWNER_TOKEN_KEY = "mujocoweb-gpu-token"; // same owner sign-in as the Cloud GPU panel
 
 const ownerToken = () => { try { return localStorage.getItem(OWNER_TOKEN_KEY) || ""; } catch { return ""; } };
