@@ -99,7 +99,7 @@ function estimate(job: Job, live: Live | null): string {
     return remaining > untilLimit ? `${duration(untilLimit)} (time limit)` : duration(remaining);
 }
 
-export async function cloudJobDetail(id: string, range?: { from: number; to: number }): Promise<{ live: Live | null; saved?: { name: string; size: number }[]; metrics?: Metric[]; ahead?: Ahead | null }> {
+export async function cloudJobDetail(id: string, range?: { from: number; to: number }): Promise<{ live: Live | null; saved?: { name: string; size: number; kept?: boolean }[]; metrics?: Metric[]; ahead?: Ahead | null }> {
     return api(`job?id=${encodeURIComponent(id)}${range ? `&from=${range.from}&to=${range.to}` : ""}`);
 }
 
@@ -114,6 +114,7 @@ export type CloudAdapter = {
     endSession(id: string): Promise<void>;
     start(params: { task: string; session: string; iterations: number; numEnvs: number; maxMinutes: number; name: string; bundle?: unknown }): Promise<Job>;
     cancel(id: string): Promise<void>;
+    checkpoint(id: string): Promise<void>;
     refresh(): Promise<void>;
 };
 export type { Job as CloudJob, Session as CloudSession };
@@ -247,6 +248,9 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
                 return result.job;
             },
             refresh: refreshOverview,
+            async checkpoint(id) {
+                await api("checkpoint", { method: "POST", body: JSON.stringify({ id }) });
+            },
             async cancel(id) {
                 await api("cancel", { method: "POST", body: JSON.stringify({ id, mode: "stop" }) });
                 await refreshOverview();

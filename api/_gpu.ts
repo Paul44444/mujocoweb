@@ -268,12 +268,17 @@ export function checkpointPath(jobId: string, name: string): string {
 
 export const metricsPath = (jobId: string) => `gpu/metrics/${jobId}.json`;
 
-export async function savedCheckpoints(jobId: string): Promise<{ name: string; size: number }[]> {
-    const result = await list({ prefix: `gpu/checkpoints/${jobId}/`, limit: 100 }).catch(() => null);
+/** Marks a checkpoint the user asked for: it is never thinned out. */
+export const keepPath = (jobId: string, name: string) => `gpu/checkpoints/${jobId}/${name}.keep`;
+
+export async function savedCheckpoints(jobId: string): Promise<{ name: string; size: number; kept: boolean }[]> {
+    const result = await list({ prefix: `gpu/checkpoints/${jobId}/`, limit: 1000 }).catch(() => null);
     if (!result) return [];
-    return result.blobs
-        .map((blob) => ({ name: blob.pathname.split("/").pop() ?? "", size: blob.size }))
+    const files = result.blobs.map((blob) => ({ name: blob.pathname.split("/").pop() ?? "", size: blob.size }));
+    const names = new Set(files.map((item) => item.name));
+    return files
         .filter((item) => CHECKPOINT_NAME.test(item.name))
+        .map((item) => ({ ...item, kept: names.has(`${item.name}.keep`) }))
         .sort((a, b) => Number(a.name.match(/\d+/)?.[0]) - Number(b.name.match(/\d+/)?.[0]));
 }
 

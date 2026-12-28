@@ -3219,3 +3219,9 @@ body.panel-open {
 .wait-meter.over .wait-bar i { background: #d28e05; }
 .wait-time { color: #d4d4d8; font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { .wait-bar i { transition: none; } }
+
+.tp-run-actions { display: flex; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
+.tp-make { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid #3f3f46; border-radius: 6px; background: #27272a; color: #e4e4e7; font-size: .72rem; cursor: pointer; }
+.tp-make svg { width: 13px; height: 13px; color: #bef264; }
+.tp-make:hover:not(:disabled), .tp-stop:hover { background: #3f3f46; }
+.tp-make:disabled { opacity: .5; cursor: default; }

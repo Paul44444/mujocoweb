@@ -3,13 +3,14 @@
 // checkpoints drawn on the curve. A local checkpoint plays in the live simulation
 // with one click.
 
+import { icon } from "./icons";
 import { isaacTasks, onIsaacTasks } from "./isaactasks";
 import type { Ahead, CloudAdapter, CloudJob, CloudSession } from "./cloud";
 import { expected, learnDuration, waitMeter, type Wait } from "./waitmeter";
 
 type Metric = { iteration: number; reward_mean: number; vf_error_after?: number };
-type CloudLive = { metrics: Metric[]; checkpoints: string[]; phase?: string; started_at?: number; now?: number };
-type CloudDetail = { live: CloudLive | null; ahead?: Ahead | null; saved?: { name: string }[]; metrics?: Metric[] };
+type CloudLive = { metrics: Metric[]; checkpoints: string[]; phase?: string; started_at?: number; now?: number; manual_checkpoints?: string[] };
+type CloudDetail = { live: CloudLive | null; ahead?: Ahead | null; saved?: { name: string; kept?: boolean }[]; metrics?: Metric[] };
 type Range = { from: number; to: number };
 
 type LocalRun = {
@@ -18,6 +19,7 @@ type LocalRun = {
     config: { name?: string; engine?: string; isaac_task?: string; iterations?: number; num_envs?: number };
     metrics: { iteration: number; reward_mean: number; vf_error_after?: number }[];
     checkpoints: string[];
+    manual_checkpoints?: string[];
 };
 
 export type TrainingProgressDeps = {
@@ -31,7 +33,7 @@ export type TrainingProgressDeps = {
 };
 
 type Point = { x: number; reward: number; loss: number | null };
-type Checkpoint = { x: number; name: string; id: string; playable: boolean };
+type Checkpoint = { x: number; name: string; id: string; playable: boolean; manual: boolean };
 type Series = {
     key: string; source: "local" | "cloud"; id: string; name: string; task: string;
     status: string; live: boolean; createdAt: number; totalIterations: number | null;
@@ -271,7 +273,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         const checkpoints = run.checkpoints
             .map((name) => ({ name, n: checkpointNumber(name) }))
             .filter((item): item is { name: string; n: number } => item.n !== null && item.name.endsWith(".pt"))
-            .map((item) => ({ x: Math.min(Math.max(1, item.n - offset + 1), Math.max(1, maxX)), name: item.name, id: `${run.id}/${item.name}`, playable: true }))
+            .map((item) => ({ x: Math.min(Math.max(1, item.n - offset + 1), Math.max(1, maxX)), name: item.name, id: `${run.id}/${item.name}`, playable: true, manual: run.manual_checkpoints?.includes(item.name) ?? false }))
             .sort((a, b) => a.x - b.x);
         const stamp = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(run.id);
         const createdAt = run.status.started_at ? run.status.started_at * 1000
@@ -314,24 +316,26 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         timer = window.setTimeout(() => {
             if (deps.isVisible() && document.visibilityState === "visible") void refreshLocal().then(refreshCloudChecked);
             else schedule();
-        }, live ? 2500 : 15000);
+        }, making.size ? 1000 : live ? 2500 : 15000);
     }
     async function refreshCloudChecked(): Promise<void> {
         const now = Date.now();
         for (const job of cloudJobs) {
             if (!checked.has(`cloud:${job.id}`)) continue;
             const cached = cloudDetails.get(job.id);
-            if (cached && (cached.fetchedAt === Number.POSITIVE_INFINITY || now - cached.fetchedAt < (cached.series.points.length ? 9000 : 4000))) continue;
+            if (cached && (cached.fetchedAt === Number.POSITIVE_INFINITY || now - cached.fetchedAt < (making.has(`cloud:${job.id}`) ? 900 : cached.series.points.length ? 9000 : 4000))) continue;
             try {
                 const detail = await deps.cloudJob(job.id);
                 // Merged with what is already there: GPUs rented before today only send the newest 300 iterations.
                 const points = merge(cached?.series.points ?? [], toPoints(detail.metrics ?? detail.live?.metrics ?? []));
                 const names = new Set([...(detail.live?.checkpoints ?? []), ...(detail.saved ?? []).map((item) => item.name)]);
                 const maxX = points.at(-1)?.x ?? 1;
+                // Requested ones count once they are stored on the website.
+                const manual = new Set((detail.saved ?? []).filter((item) => item.kept).map((item) => item.name));
                 const checkpoints = [...names]
                     .map((name) => ({ name, n: checkpointNumber(name) }))
                     .filter((item): item is { name: string; n: number } => item.n !== null)
-                    .map((item) => ({ x: Math.min(Math.max(1, item.n + 1), maxX), name: item.name, id: `${job.id}/${item.name}`, playable: false }))
+                    .map((item) => ({ x: Math.min(Math.max(1, item.n + 1), maxX), name: item.name, id: `${job.id}/${item.name}`, playable: false, manual: manual.has(item.name) }))
                     .sort((a, b) => a.x - b.x);
                 cloudDetails.set(job.id, { fetchedAt: now, live: detail.live, ahead: detail.ahead, series: { ...cloudStub(job), points, checkpoints } });
                 if (job.endedAt) cloudDetails.get(job.id)!.fetchedAt = Number.POSITIVE_INFINITY;
@@ -340,6 +344,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         render();
     }
 
+    const making = new Map<string, { since: number; before: Set<string> }>(); // runs asked for a checkpoint
     const stopping = new Map<string, number>(); // runs asked to stop, since when
     let playingWait: Wait | null = null;
     const watched = new Map<string, { wait: Wait; seen: number }>();
@@ -401,10 +406,47 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         }
         return { title: `Handing “${item.name}” to the ${job?.gpu ?? "GPU"}`, reason: "The website is passing the training to the rented GPU.", since: queuedAt, seconds: 10 };
     }
+    async function makeCheckpoint(item: Series): Promise<void> {
+        if (making.has(item.key)) return;
+        message.textContent = "";
+        making.set(item.key, { since: Date.now(), before: new Set(item.checkpoints.filter((entry) => entry.manual).map((entry) => entry.name)) });
+        check(item.key);
+        render();
+        try {
+            if (item.source === "cloud") await cloud!.checkpoint(item.id);
+            else await deps.request(`/runs/${encodeURIComponent(item.id)}/checkpoint`, { method: "POST" });
+            schedule();
+        } catch (error) {
+            making.delete(item.key);
+            message.textContent = error instanceof Error ? error.message : "Could not make a checkpoint.";
+            render();
+        }
+    }
+    /** Is the requested checkpoint there? Returns what to show while it is not. */
+    function checkpointWait(item: Series): Wait | null {
+        const request = making.get(item.key);
+        if (!request) return null;
+        const learn = `checkpoint:${item.source}:${item.task}`;
+        const fresh = item.checkpoints.find((entry) => entry.manual && !request.before.has(entry.name));
+        const seconds = (Date.now() - request.since) / 1000;
+        if (fresh || !item.live || seconds > 90) {
+            making.delete(item.key);
+            if (fresh) learnDuration(learn, seconds);
+            message.textContent = fresh ? `Checkpoint ${fresh.name} of “${item.name}” is saved (iteration ${fresh.x}, the diamond on the curve).`
+                : !item.live ? `“${item.name}” ended before the extra checkpoint; its last state is saved anyway.`
+                : `No checkpoint has arrived from “${item.name}” after 90 s. Try again.`;
+            return null;
+        }
+        return { title: `Making a checkpoint of “${item.name}”`,
+            reason: item.source === "cloud" ? "Saved at the end of the current iteration, then copied from the GPU to the website." : "Saved at the end of the current iteration.",
+            since: request.since, seconds: expected(learn, item.source === "cloud" ? 8 : 4) };
+    }
     function renderWaits(series: Series[]): void {
         const now = Date.now();
         const current: Wait[] = playingWait ? [playingWait] : [];
         for (const item of series) {
+            const checkpoint = checkpointWait(item);
+            if (checkpoint) current.push(checkpoint);
             if (!item.live) stopping.delete(item.key);
             const before = watched.get(item.key);
             const wait = checked.has(item.key) || stopping.has(item.key) ? waitOf(item) : null;
@@ -467,6 +509,17 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 : `${item.status}${last ? ` · ${last.x} it · reward ${formatValue(last.reward)}` : ""}`;
             text.append(name, el("span", `tp-run-meta${item.live ? " live" : ""}`, `${where} · ${filter ? "" : `${deps.taskName(item.task)} · `}${progress}`));
             row.append(box, key, text);
+            const actions = el("span", "tp-run-actions");
+            if (item.canStop && !stopping.has(item.key) && item.points.length && item.status !== "paused") {
+                const save = el("button", "tp-make");
+                save.type = "button";
+                save.innerHTML = icon("checkpoint");
+                save.append(el("span", "", "Make checkpoint"));
+                save.disabled = making.has(item.key);
+                save.dataset.tip = "Saves the policy as it is right now, without waiting for the next automatic checkpoint. Training simply continues. Checkpoints you make yourself are always kept and appear as a diamond on the curve.";
+                save.addEventListener("click", (event) => { event.preventDefault(); void makeCheckpoint(item); });
+                actions.append(save);
+            }
             if (item.canStop && !stopping.has(item.key)) {
                 const stop = el("button", "tp-stop", "Stop");
                 stop.type = "button";
@@ -487,8 +540,9 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                             render();
                         });
                 });
-                row.append(stop);
+                actions.append(stop);
             }
+            if (actions.childElementCount) text.append(actions);
             runList.append(row);
         }
     }
@@ -589,21 +643,25 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 const playing = deps.playingCheckpoint() === checkpoint.id;
                 const newest = checkpoint === visible.at(-1);
                 const room = sx(checkpoint.x) - previousX >= 14 && (newest || sx(visible.at(-1)!.x) - sx(checkpoint.x) >= 14);
-                if (!room && !playing && !newest) continue;
+                if (!room && !playing && !newest && !checkpoint.manual) continue;
                 previousX = sx(checkpoint.x);
                 const group = svg("g", { class: `tp-ckpt${checkpoint.playable ? " playable" : ""}${playing ? " playing" : ""}` });
                 const cx = sx(checkpoint.x), cy = sy(value);
                 group.append(svg("circle", { cx, cy, r: 12, fill: "transparent" }));
-                group.append(svg("circle", { cx, cy, r: playing ? 6.5 : 4.5, fill: checkpoint.playable ? color : "#121216", stroke: playing ? "#f4f4f5" : checkpoint.playable ? "#121216" : color, "stroke-width": 2 }));
+                const mark = { fill: checkpoint.playable ? color : "#121216", stroke: playing ? "#f4f4f5" : checkpoint.playable ? "#121216" : color, "stroke-width": 2 };
+                if (checkpoint.manual) {
+                    const r = playing ? 9 : 7.5;
+                    group.append(svg("path", { d: `M${cx} ${cy - r}L${cx + r} ${cy}L${cx} ${cy + r}L${cx - r} ${cy}Z`, ...mark, "stroke-linejoin": "round" }));
+                } else group.append(svg("circle", { cx, cy, r: playing ? 6.5 : 4.5, ...mark }));
                 if (playing) {
                     const tag = svg("text", { x: cx, y: cy - 12, "text-anchor": "middle", class: "tp-playing" });
                     tag.textContent = "▶ playing";
                     group.append(tag);
                 }
-                const describe = `${item.name} · ${checkpoint.name} · iteration ${checkpoint.x} · ${metric} ${formatValue(value)}`;
+                const describe = `${item.name} · ${checkpoint.name}${checkpoint.manual ? " (made by you)" : ""} · iteration ${checkpoint.x} · ${metric} ${formatValue(value)}`;
                 const tipText = checkpoint.playable ? `${describe}\nClick to play it in the live simulation` : `${describe}\nSaved on RunPod — playing cloud checkpoints in the simulation comes next`;
                 group.setAttribute("aria-label", tipText.replace("\n", " — "));
-                group.addEventListener("pointerenter", () => showTip(cx, cy, [{ color, value, name: `${checkpoint.name} (iteration ${checkpoint.x})` }], checkpoint.playable ? "Click to play in the simulation" : "Cloud checkpoint · playback not available yet"));
+                group.addEventListener("pointerenter", () => showTip(cx, cy, [{ color, value, name: `${checkpoint.name} (iteration ${checkpoint.x}${checkpoint.manual ? ", made by you" : ""})` }], checkpoint.playable ? "Click to play in the simulation" : "Cloud checkpoint · playback not available yet"));
                 group.addEventListener("pointerleave", () => { tooltip.hidden = true; });
                 if (checkpoint.playable) {
                     group.setAttribute("tabindex", "0");
@@ -697,7 +755,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             for (const checkpoint of item.checkpoints) {
                 const row = el("tr");
                 const value = valueAt(item, checkpoint.x);
-                row.append(el("td", "", item.name), el("td", "", checkpoint.name), el("td", "", String(checkpoint.x)), el("td", "", value === null ? "–" : formatValue(value)));
+                row.append(el("td", "", item.name), el("td", "", `${checkpoint.manual ? "◆ " : ""}${checkpoint.name}`), el("td", "", String(checkpoint.x)), el("td", "", value === null ? "–" : formatValue(value)));
                 const cell = el("td");
                 if (checkpoint.playable) {
                     const button = el("button", "secondary-button", deps.playingCheckpoint() === checkpoint.id ? "Playing" : "Play");
