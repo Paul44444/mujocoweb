@@ -102,6 +102,7 @@ type CatalogGpu = {
     price: { community: number; secure: number }; secure: boolean; community: boolean; availability?: string;
 };
 
+const SHOW_MAX_PRICE = 3;
 const STOCK_ORDER = ["NONE", "LOW", "MEDIUM", "HIGH"];
 
 async function catalog(cloud: Cloud): Promise<CatalogGpu[]> {
@@ -144,7 +145,9 @@ export async function gpuOffers(owner = false): Promise<GpuOffer[]> {
         offer.price = offer.clouds[0]?.price ?? null;
         offer.allowed = offer.price !== null && offer.price <= limit;
         return offer;
-    }).filter((offer) => (offer.price ?? listPrice(offer.id)) <= Math.max(limit, LIMITS.maxPricePerHour));
+    // Busy cards only within the price range this user can rent; free cards up to SHOW_MAX_PRICE,
+    // so the list shows honestly what RunPod has right now, also above the user's limit.
+    }).filter((offer) => offer.price !== null ? offer.price <= SHOW_MAX_PRICE : listPrice(offer.id) <= Math.max(limit, LIMITS.maxPricePerHour));
     return result.sort((a, b) => Number(b.allowed) - Number(a.allowed) || (a.price ?? listPrice(a.id)) - (b.price ?? listPrice(b.id)));
 }
 

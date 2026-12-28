@@ -531,11 +531,14 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     function renderTargets(force = false): void {
         if (!force && targetList.contains(document.activeElement)) return; // never rebuild under the keyboard
         const cloudTask = cloud?.tasks.includes(startTask.value) ?? false;
-        type Item = { value: string; text: string; free: boolean };
+        type Item = { value: string; text: string; state: string; price: number; count: number };
         const gpus: Item[] = [];
         for (const child of cloud?.gpuOptions() ?? []) {
             for (const option of child instanceof HTMLOptGroupElement ? [...child.querySelectorAll("option")] : [child as HTMLOptionElement]) {
-                gpus.push({ value: `runpod:${option.value}`, text: option.textContent ?? option.value, free: !option.disabled });
+                gpus.push({
+                    value: `runpod:${option.value}`, text: option.textContent ?? option.value, state: option.dataset.state ?? "busy",
+                    price: Number(option.dataset.price) || 0, count: Number(option.dataset.count) || 0,
+                });
             }
         }
         const mine = (cloud?.sessions ?? []).filter((item) => !item.endedAt && item.canControl);
@@ -569,10 +572,25 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             for (const item of mine) option(`session:${item.id}`, `${item.gpu} · ${sessionState(item)} · ${item.costPerHr.toFixed(2)} $/h`, true, "rented");
             if (mine.length < cloud.maxSessions) {
                 note(`${mine.length ? "Rent another one: " : ""}The first start takes about 5–10 min (renting and loading Isaac). Then the GPU stays on while you work and trainings start like on this PC. It turns itself off ${cloud.idleMinutes} min after you stop using the site.`);
-                const free = gpus.filter((item) => item.free);
-                const busy = gpus.filter((item) => !item.free);
-                for (const item of free) option(item.value, item.text, true);
-                if (!free.length) note("No card is free for you right now — stock changes by the minute, try again shortly.");
+                const owner = cloud.role === "owner";
+                const auto = gpus.find((item) => item.value === "runpod:auto");
+                const cards = gpus.filter((item) => item.value !== "runpod:auto");
+                const free = cards.filter((item) => item.state === "free");
+                const above = cards.filter((item) => item.state === "limit");
+                const busy = cards.filter((item) => item.state === "busy");
+                const money = (value: number) => `${value.toFixed(2)} $/h`;
+                if (owner) {
+                    for (const item of free) option(item.value, item.text, true);
+                    if (!free.length) note(`None of the cards up to your limit of ${money(cloud.maxPrice)} is free right now — the cheap ones are popular and change by the minute.`);
+                } else {
+                    if (auto) option(auto.value, auto.count ? `Cheapest free card · ${auto.count} type${auto.count === 1 ? "" : "s"} free now` : "Cheapest free card · none free right now", auto.count > 0);
+                    if (free.length) note(`Visitors get the cheapest of these automatically: ${free.map((item) => item.text.split(" · ")[0] + " " + money(item.price)).join(", ")}.`);
+                    else note(`No card up to the visitor limit of ${money(cloud.autoMaxPrice)} is free right now — the cheap ones are popular and change by the minute.`);
+                }
+                if (above.length) {
+                    heading(`Free now, above ${owner ? "your" : "the visitor"} limit of ${money(cloud.maxPrice)}`);
+                    for (const item of above) option(item.value, item.text, false, "above");
+                }
                 if (busy.length) {
                     const toggle = el("button", "tp-picker-more", showBusy ? `Hide ${busy.length} cards that are not available now` : `Show ${busy.length} cards that are not available now`);
                     toggle.type = "button";

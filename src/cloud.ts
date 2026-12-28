@@ -100,7 +100,7 @@ export async function cloudJobDetail(id: string): Promise<{ live: Live | null; s
 export type CloudAdapter = {
     role: "owner" | "visitor"; configured: boolean; jobs: Job[];
     tasks: string[]; envs: number[]; maxIterations: number; maxMinutes: number; setupMinutes: number;
-    sessions: Session[]; maxSessions: number; idleMinutes: number;
+    sessions: Session[]; maxSessions: number; idleMinutes: number; maxPrice: number; autoMaxPrice: number;
     gpuOptions(): HTMLElement[];
     costHint(gpu: string, minutes: number): string;
     rent(gpu: string): Promise<Session>;
@@ -242,6 +242,7 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
         progress?.setCloud({
             role: data.role, configured: data.configured, jobs: data.jobs, sessions: data.sessions ?? [],
             maxSessions: data.limits.maxConcurrent, idleMinutes: (data.limits as { idleMinutes?: number }).idleMinutes ?? 20,
+            maxPrice: data.limits.maxPrice ?? 0.35, autoMaxPrice: data.limits.autoMaxPrice ?? 0.35,
             tasks: data.tasks.map((task) => task.id), envs: data.limits.envs,
             maxIterations: data.limits.maxIterations, maxMinutes: data.limits.maxMinutes, setupMinutes: data.limits.setupMinutes,
             gpuOptions: () => [...gpuSelect.children].map((child) => child.cloneNode(true) as HTMLElement),
@@ -283,6 +284,8 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
         const options: HTMLElement[] = [];
         const auto = el("option", "", `Cheapest free small card (automatic · ${freeSmall} type${freeSmall === 1 ? "" : "s"} free now)`);
         auto.value = "auto";
+        auto.dataset.state = freeSmall ? "free" : "busy";
+        auto.dataset.count = String(freeSmall);
         options.push(auto);
         const stockWord: Record<string, string> = { LOW: "few free", MEDIUM: "free", HIGH: "many free" };
         const free = el("optgroup") as HTMLOptGroupElement;
@@ -297,6 +300,8 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
             const option = el("option", "", `${gpu.label} · ${gpu.vram} GB · ${priceText}${gpu.price !== null ? ` · ${stockWord[gpu.stock ?? ""] ?? ""}${cloudNote}` : ""}`);
             option.value = gpu.id;
             option.disabled = !gpu.allowed || data.role !== "owner";
+            option.dataset.state = gpu.allowed ? "free" : gpu.price === null ? "busy" : "limit";
+            option.dataset.price = gpu.price === null ? "" : String(gpu.price);
             (gpu.allowed ? free : gpu.price === null ? busy : expensive).append(option);
         }
         for (const group of [free, expensive, busy]) if (group.children.length) options.push(group);
