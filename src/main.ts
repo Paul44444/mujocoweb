@@ -2755,6 +2755,7 @@ const trainingProgress = initTrainingProgress({
     isVisible: () => !document.querySelector("#cloudPanel")?.classList.contains("collapsed"),
 });
 initCloud(document.querySelector<HTMLButtonElement>("#cloudButton")!, trainingProgress);
+trainingProgress.setTask(selectedSimulationEngine, selectedSimulationEngine === "isaaclab" ? selectedIsaacTask : selectedTaskId);
 
 /** Load a training checkpoint into the live simulation (switching task first if needed). */
 async function playTrainingCheckpoint(task: string, checkpointId: string): Promise<void> {
@@ -2985,7 +2986,7 @@ function validateConfiguration(): boolean {
 function applyConfiguration(): void {
     updateIncubatorControls();
     if (!codeEditorPane.hidden && editorTaskKey && editorTaskKey !== currentTaskKey()) void loadEditorTree();
-    window.setTimeout(() => taskBoard?.refresh(), 0);
+    window.setTimeout(() => { taskBoard?.refresh(); trainingProgress?.setTask(selectedSimulationEngine, selectedSimulationEngine === "isaaclab" ? selectedIsaacTask : selectedTaskId); }, 0);
     const graspTest = selectedSimulationEngine === "isaaclab" && selectedIsaacTask === "graspgen";
     document.querySelector<HTMLElement>("#graspVariationControls")!.hidden = !graspTest;
     policyEvaluationControls.hidden = selectedSimulationEngine === "mujoco" || graspTest || selectedIsaacTask === "rack_vision" || selectedIsaacTask === "rack_five" || selectedIsaacTask === "incubator" || isCellLabTask(selectedIsaacTask);
@@ -3113,7 +3114,7 @@ async function syncIsaacTaskSelection(): Promise<void> {
 
 function updateEngineUi(): void {
     updateIncubatorControls();
-    window.setTimeout(() => taskBoard?.refresh(), 0);
+    window.setTimeout(() => { taskBoard?.refresh(); trainingProgress?.setTask(selectedSimulationEngine, selectedSimulationEngine === "isaaclab" ? selectedIsaacTask : selectedTaskId); }, 0);
     simulationEngineSelect.value = selectedSimulationEngine;
     isaacTaskSelect.value = selectedIsaacTask;
     const usesMujoco = selectedSimulationEngine === "mujoco";

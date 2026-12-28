@@ -76,7 +76,7 @@ function formatValue(value: number): string {
     return magnitude >= 100 ? value.toFixed(0) : magnitude >= 10 ? value.toFixed(1) : value.toFixed(2);
 }
 
-export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTMLElement; setCloudJobs(jobs: CloudJobRef[]): void; refresh(): void } {
+export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTMLElement; setCloudJobs(jobs: CloudJobRef[]): void; refresh(): void; setTask(engine: string, task: string): void } {
     const root = el("section", "tp");
     root.setAttribute("aria-label", "Training progress");
 
@@ -109,7 +109,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     startIterations.setAttribute("aria-label", "Iterations");
     const startEnvs = el("select", "tp-select");
     startEnvs.setAttribute("aria-label", "Parallel environments");
-    const startButton = el("button", "apply-button", "Train on this PC");
+    const startButton = el("button", "apply-button", "Start training");
     startButton.type = "submit";
     const startHint = el("span", "tp-hint");
     const label = (text: string, input: HTMLElement) => { const wrapper = el("label", "", text); wrapper.append(input); return wrapper; };
@@ -482,8 +482,14 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         }
     }
 
+    let untrainable: string | null = null; // the selected task cannot be trained here (reason)
     function syncStartDefaults(): void {
         const task = LOCAL_TASKS.find((item) => item.id === startTask.value) ?? LOCAL_TASKS[0];
+        startButton.disabled = untrainable !== null;
+        if (untrainable) {
+            startHint.textContent = untrainable;
+            return;
+        }
         startIterations.value = String(task.iterations);
         const choices = task.id === "cartpole" ? ENV_CHOICES : ENV_CHOICES.filter((value) => value <= 512);
         startEnvs.replaceChildren(...choices.map((value) => new Option(String(value), String(value))));
@@ -492,7 +498,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             ? "Learns to balance in about a minute, including ~25 s trainer start."
             : "Robot tasks need much longer (tens of minutes to hours) for a clear result.";
     }
-    startTask.addEventListener("change", syncStartDefaults);
+    startTask.addEventListener("change", () => { untrainable = null; syncStartDefaults(); });
     const currentTrainable = LOCAL_TASKS.find((item) => item.id === deps.currentTask());
     startTask.value = currentTrainable?.id ?? "cartpole";
     syncStartDefaults();
@@ -516,7 +522,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             return refreshLocal();
         }).catch((error: unknown) => {
             message.textContent = error instanceof Error ? error.message : "Could not start training.";
-        }).finally(() => { startButton.disabled = false; });
+        }).finally(() => { startButton.disabled = untrainable !== null; });
     });
 
     taskFilter.addEventListener("change", () => {
@@ -543,5 +549,20 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             void refreshCloudChecked();
         },
         refresh(): void { void refreshLocal(); },
+        setTask(engine: string, task: string): void {
+            // Follows the task chosen in "Environments & tasks" / the simulation.
+            const trainable = engine === "isaaclab" && LOCAL_TASKS.some((item) => item.id === task);
+            untrainable = engine !== "isaaclab"
+                ? "MuJoCo tasks are trained in the Policy training panel (toolbar)."
+                : trainable ? null : `${deps.taskName(task)} is playback-only (scripted or reference controller) — there is no training objective for it yet.`;
+            if (trainable) startTask.value = task;
+            syncStartDefaults();
+            if (engine !== "isaaclab" || filter === task) return;
+            filter = task;
+            for (const item of allSeries()) if (item.task !== task) checked.delete(item.key);
+            const newest = allSeries().find((item) => item.task === task);
+            if (newest && !checked.size) check(newest.key);
+            render();
+        },
     };
 }
