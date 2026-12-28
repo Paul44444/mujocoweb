@@ -11,6 +11,7 @@ import {initTrainingProgress} from "./trainingprogress";
 import {icon, initTooltips} from "./icons";
 import {isaacTask, isaacTasks, onIsaacTasks, setIsaacTasks} from "./isaactasks";
 import {frameToThumbnail, initTaskBoard, type TileRef} from "./taskboard";
+import {expected, learnDuration, waitMeter, type Wait} from "./waitmeter";
 
 initializeAnalytics();
 
@@ -805,6 +806,20 @@ let lastVisionFrameRefresh = 0;
 const placeholder =
     document.querySelector<HTMLDivElement>("#placeholder")!;
 const placeholderMessage = placeholder.querySelector<HTMLParagraphElement>("p")!;
+const simulationWaitBox = document.createElement("div");
+placeholder.append(simulationWaitBox);
+let simulationWait: Wait | null = null;
+/** Shows what the live simulation is waiting for; `done` remembers how long the previous wait really took. */
+function setSimulationWait(wait: Wait | null, done = false): void {
+    if (done && simulationWait?.learn) learnDuration(simulationWait.learn, (Date.now() - simulationWait.since) / 1000);
+    simulationWait = wait;
+    placeholderMessage.hidden = wait !== null;
+    simulationWaitBox.replaceChildren(...(wait ? [waitMeter(wait)] : []));
+}
+// The first picture hides the placeholder: the wait is over.
+new MutationObserver(() => {
+    if (simulationWait && placeholder.classList.contains("hidden")) setSimulationWait(null, true);
+}).observe(placeholder, {attributes: true, attributeFilter: ["class"]});
 const sceneDropPreview = document.querySelector<HTMLDivElement>("#sceneDropPreview")!;
 const sceneHoverIndicator = document.querySelector<HTMLDivElement>("#sceneHoverIndicator")!;
 const sceneContextMenu = document.querySelector<HTMLDivElement>("#sceneContextMenu")!;
@@ -1450,7 +1465,8 @@ async function loadPolicyCheckpoint(): Promise<void> {
             resetCameraButton.disabled = true;
             simulationImage.classList.remove("visible");
             placeholder.classList.remove("hidden");
-            placeholderMessage.textContent = "Starting Isaac Lab and loading policy — usually about 30–60 seconds…";
+            setSimulationWait({title: "Loading the policy", reason: "Isaac Lab has to restart for this policy.", since: startedAt,
+                seconds: expected("sim:policy", selection.estimated_seconds ?? 45), learn: "sim:policy"});
             const previous = socket;
             socket = null;
             previous?.close(1000, "Loading Isaac policy checkpoint");
@@ -1470,7 +1486,6 @@ async function loadPolicyCheckpoint(): Promise<void> {
                 if (selection.hot_swap) {
                     setStatus("Trained policy active", "connected");
                 } else {
-                    placeholderMessage.textContent = "Policy ready — connecting viewer…";
                     connectToSimulation(false, true);
                 }
                 return;
@@ -1479,9 +1494,7 @@ async function loadPolicyCheckpoint(): Promise<void> {
                 throw new Error(result.worker.error || "Isaac Lab could not load the policy.");
             }
             if (!selection.hot_swap) {
-                const elapsed = Math.floor((Date.now() - startedAt) / 1000);
-                setStatus(`Loading Isaac policy… ${elapsed}s elapsed · usually about 30–60s`, "connecting");
-                placeholderMessage.textContent = `Isaac Lab is starting… ${elapsed}s elapsed (usually about 30–60 seconds)`;
+                setStatus("Loading Isaac policy…", "connecting");
             }
             await new Promise((resolve) => window.setTimeout(resolve, 1500));
         }
@@ -1502,13 +1515,16 @@ async function selectIsaacTask(task: IsaacTask): Promise<void> {
     resetSimulationForConfiguration();
     applyConfiguration();
     setStatus(`Switching to ${isaacTaskName(task)}…`, "connecting");
-    placeholderMessage.textContent = "Isaac Lab is loading the selected task… usually a few seconds";
+    const switching = {title: `Switching to ${isaacTaskName(task)}`, since: Date.now()};
+    setSimulationWait({...switching, reason: "Isaac Lab is building the scene of this task.", seconds: expected(`sim:switch:${task}`, 8), learn: `sim:switch:${task}`});
     try {
         const switchResult = await trainingRequest<{task: IsaacTask; restarting: boolean}>("/isaac-task", {
             method: "POST",
             body: JSON.stringify({task}),
         });
-        if (switchResult.restarting) placeholderMessage.textContent = "Isaac Lab is restarting for the selected task… usually about 30–60 seconds";
+        if (switchResult.restarting) {
+            setSimulationWait({...switching, reason: "Isaac Lab was not running, so it has to start completely first.", seconds: expected("sim:restart", 45), learn: "sim:restart"});
+        }
         const deadline = Date.now() + 180_000;
         while (Date.now() < deadline) {
             const result = await trainingRequest<{task: IsaacTask; worker?: {status?: string; task?: IsaacTask; error?: string}}>("/isaac-task");
@@ -3054,6 +3070,7 @@ function resetSimulationForConfiguration(): void {
     simulationImage.classList.remove("visible");
     placeholder.classList.remove("hidden");
     placeholderMessage.textContent = "Press \"Start Simulation\" to begin";
+    setSimulationWait(null);
     if (currentImageUrl) {
         URL.revokeObjectURL(currentImageUrl);
         currentImageUrl = null;
@@ -3163,6 +3180,7 @@ function setStatus(
 ): void {
     statusText.textContent = text;
     statusIndicator.className = `status-indicator ${state}`;
+    if (state === "error" || state === "idle") setSimulationWait(null); // nothing is on its way any more
 }
 
 function handleSimulationClick(event: MouseEvent): void {
@@ -3782,6 +3800,11 @@ function connectToSimulation(fallbackAttempt = false, editorPreview = false, run
 
     setStatus("Connecting to Python backend…", "connecting");
     startButton.disabled = true;
+    if (!placeholder.classList.contains("hidden")) {
+        const learn = `sim:connect:${selectedSimulationEngine}`;
+        setSimulationWait({title: "Connecting to the simulation", reason: "The home PC is preparing the first picture.",
+            since: Date.now(), seconds: expected(learn, 5), learn}, simulationWait !== null);
+    }
 
     const websocketUrl = backendWebSocketUrl("/ws/simulation");
     websocketUrl.searchParams.set("engine", selectedSimulationEngine);

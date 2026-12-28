@@ -22,6 +22,7 @@ type Overview = {
     gpus: Gpu[];
     budget: { spent: number; remaining: number };
     account: { spendPerHour: number };
+    setupSeconds?: Record<string, number>;
     jobs: Job[]; sessions: Session[]; configured: boolean;
 };
 type Metric = { iteration: number; reward_mean: number; seconds: number; fps: number; vf_error_after?: number };
@@ -32,6 +33,12 @@ type Live = {
     metrics: Metric[]; checkpoints: string[];
     gpu: { name?: string; util?: number; memory_used_mb?: number; memory_total_mb?: number; temperature?: number };
     log_tail: string[];
+};
+
+/** The run a queued training is waiting for (agent clock, seconds). */
+export type Ahead = {
+    name: string; startedAt: number; finishedAt: number | null; deadline: number; now: number;
+    iteration: number; iterations: number; uploadsLeft: number; runsBetween: number;
 };
 
 const TOKEN_KEY = "mujocoweb-gpu-token";
@@ -92,7 +99,7 @@ function estimate(job: Job, live: Live | null): string {
     return remaining > untilLimit ? `${duration(untilLimit)} (time limit)` : duration(remaining);
 }
 
-export async function cloudJobDetail(id: string, range?: { from: number; to: number }): Promise<{ live: Live | null; saved?: { name: string; size: number }[]; metrics?: Metric[] }> {
+export async function cloudJobDetail(id: string, range?: { from: number; to: number }): Promise<{ live: Live | null; saved?: { name: string; size: number }[]; metrics?: Metric[]; ahead?: Ahead | null }> {
     return api(`job?id=${encodeURIComponent(id)}${range ? `&from=${range.from}&to=${range.to}` : ""}`);
 }
 
@@ -100,7 +107,7 @@ export async function cloudJobDetail(id: string, range?: { from: number; to: num
 export type CloudAdapter = {
     configured: boolean; jobs: Job[];
     envs: number[]; maxIterations: number; maxMinutes: number; setupMinutes: number;
-    sessions: Session[]; idleMinutes: number;
+    sessions: Session[]; idleMinutes: number; setupSeconds: Record<string, number>;
     gpuOptions(): HTMLElement[];
     costHint(gpu: string, minutes: number): string;
     rent(gpu: string): Promise<Session>;
@@ -219,7 +226,7 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
     function publishAdapter(data: Overview): void {
         progress?.setCloud({
             configured: data.configured, jobs: data.jobs, sessions: data.sessions ?? [],
-            idleMinutes: data.limits.idleMinutes,
+            idleMinutes: data.limits.idleMinutes, setupSeconds: data.setupSeconds ?? {},
             envs: data.limits.envs,
             maxIterations: data.limits.maxIterations, maxMinutes: data.limits.maxMinutes, setupMinutes: data.limits.setupMinutes,
             gpuOptions: () => [...gpuSelect.children].map((child) => child.cloneNode(true) as HTMLElement),

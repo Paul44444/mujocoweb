@@ -466,6 +466,16 @@ export function publicSession(session: Session, store: Store) {
     };
 }
 
+/** Seconds from renting to ready, from the GPUs rented so far: per card, and "" for any card. */
+export function setupSeconds(store: Store): Record<string, number> {
+    const times: Record<string, number[]> = {};
+    for (const session of store.sessions.slice(0, 40)) {
+        if (!session.readyAt) continue;
+        for (const key of [session.gpu, ""]) (times[key] ??= []).push((session.readyAt - session.createdAt) / 1000);
+    }
+    return Object.fromEntries(Object.entries(times).map(([key, list]) => [key, Math.round(list.sort((a, b) => a - b)[Math.floor(list.length / 2)])]));
+}
+
 /** Only the browser that rented a GPU keeps it on; a stranger's open tab must not run up costs. */
 export function rentedBy(session: Session, req: VercelRequest): boolean {
     return session.client === clientHash(req);

@@ -3205,3 +3205,17 @@ body.panel-open {
 .tp-zoom button:disabled { opacity: .4; cursor: default; }
 .tp-hit { cursor: crosshair; touch-action: pan-y; }
 .tp-selection { fill: #338ced; fill-opacity: .18; stroke: #338ced; pointer-events: none; }
+
+/* Waiting: reason, estimate and running clock */
+.tp-waits { display: grid; gap: 8px; }
+.tp-waits[hidden] { display: none; }
+.wait-meter { display: grid; gap: 5px; text-align: left; font-size: .8rem; color: #a1a1aa; }
+.tp-waits .wait-meter { padding: 10px 12px; border: 1px solid #27272a; border-radius: 10px; background: #18181b; }
+.placeholder .wait-meter { width: min(380px, 80vw); }
+.wait-meter strong { color: #f4f4f5; font-size: .86rem; }
+.wait-reason { line-height: 1.4; }
+.wait-bar { height: 6px; border-radius: 999px; background: #27272a; overflow: hidden; }
+.wait-bar i { display: block; height: 100%; border-radius: inherit; background: #338ced; transition: width 1s linear; }
+.wait-meter.over .wait-bar i { background: #d28e05; }
+.wait-time { color: #d4d4d8; font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .wait-bar i { transition: none; } }

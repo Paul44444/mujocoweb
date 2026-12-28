@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { LIMITS, dispatch, gpuOffers, monthSpending, publicJob, publicSession, readStore, reconcile, rentedBy, send, writeStore } from "../_gpu.js";
+import { LIMITS, dispatch, gpuOffers, monthSpending, publicJob, publicSession, readStore, reconcile, rentedBy, send, setupSeconds, writeStore } from "../_gpu.js";
 
 // Everything the training panel shows: cards and prices, limits, budget, rented GPUs, jobs.
 // `ping=1` comes from an open, visible page of whoever rented a GPU and keeps it on;
@@ -18,6 +18,7 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
         const spending = monthSpending(store);
         return {
             limits: LIMITS,
+            setupSeconds: setupSeconds(store),
             gpus: offers,
             budget: { spent: spending.total, remaining: Math.max(0, LIMITS.monthlyBudget - spending.total) },
             account: { spendPerHour: account.spendPerHour },

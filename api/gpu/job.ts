@@ -8,6 +8,7 @@ type AgentStatus = {
     status: { status?: string; iteration?: number; error?: string; phase?: string };
     metrics: { iteration: number; reward_mean: number; seconds: number; fps: number; vf_error_after?: number }[];
     checkpoints: string[]; gpu: Record<string, unknown>; log_tail: string[]; self_terminate?: boolean;
+    uploaded?: string[]; uploads_left?: number; session?: { current: string | null; queue: string[] };
 };
 
 // One job in detail, with live progress from the agent inside the pod.
@@ -44,6 +45,23 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
                 if (`${job.phase}:${job.iteration}` !== before || job.endedAt) dirty = true;
             }
         }
+        // What a queued run is waiting for: the run before it, still training or saving its checkpoints.
+        let ahead = null;
+        const before = live?.phase === "queued" ? live.session?.current : null;
+        if (before && before !== job.id) {
+            const response = await agent(job, `/status?run=${encodeURIComponent(before)}`);
+            if (response?.ok) {
+                const run = await response.json() as AgentStatus;
+                ahead = {
+                    name: store.jobs.find((item) => item.id === before)?.name ?? "the previous run",
+                    startedAt: run.started_at, finishedAt: run.finished_at, deadline: run.deadline, now: run.now,
+                    iteration: run.metrics.at(-1)?.iteration ?? 0, iterations: run.iterations,
+                    // Agents rented before they counted for themselves send every checkpoint.
+                    uploadsLeft: run.uploads_left ?? Math.max(0, run.checkpoints.length - (run.uploaded?.length ?? 0)),
+                    runsBetween: Math.max(0, live?.session?.queue.indexOf(job.id) ?? 0),
+                };
+            }
+        }
         if (dirty) await writeStore(store);
         const saved = await savedCheckpoints(job.id);
         // The curve outlives the GPU: the agent stores it at the end of a run. Runs of older
@@ -58,6 +76,6 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
                 if (metrics.length) await put(metricsPath(job.id), JSON.stringify(metrics), { access: "private", addRandomSuffix: false, allowOverwrite: true, contentType: "application/json" });
             }
         }
-        return { job: publicJob(job), live, saved, metrics };
+        return { job: publicJob(job), live, ahead, saved, metrics };
     });
 }

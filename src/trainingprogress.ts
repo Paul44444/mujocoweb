@@ -4,10 +4,12 @@
 // with one click.
 
 import { isaacTasks, onIsaacTasks } from "./isaactasks";
-import type { CloudAdapter, CloudJob, CloudSession } from "./cloud";
+import type { Ahead, CloudAdapter, CloudJob, CloudSession } from "./cloud";
+import { expected, learnDuration, waitMeter, type Wait } from "./waitmeter";
 
 type Metric = { iteration: number; reward_mean: number; vf_error_after?: number };
-type CloudDetail = { live: { metrics: Metric[]; checkpoints: string[] } | null; saved?: { name: string }[]; metrics?: Metric[] };
+type CloudLive = { metrics: Metric[]; checkpoints: string[]; phase?: string; started_at?: number; now?: number };
+type CloudDetail = { live: CloudLive | null; ahead?: Ahead | null; saved?: { name: string }[]; metrics?: Metric[] };
 type Range = { from: number; to: number };
 
 type LocalRun = {
@@ -205,12 +207,15 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     const units = el("div", "tp-units");
     units.setAttribute("aria-label", "Rented RunPod GPUs");
     units.hidden = true;
-    root.append(head, start, units, message, body, tableBox);
+    // Everything that is being waited for right now, with reason, estimate and a running clock.
+    const waits = el("div", "tp-waits");
+    waits.hidden = true;
+    root.append(head, start, units, waits, message, body, tableBox);
 
     let local: Series[] = [];
     let cloudJobs: CloudJob[] = [];
     let cloud: CloudAdapter | null = null;
-    const cloudDetails = new Map<string, { series: Series; fetchedAt: number }>();
+    const cloudDetails = new Map<string, { series: Series; fetchedAt: number; live?: CloudLive | null; ahead?: Ahead | null }>();
     // Long runs arrive thinned out; what was loaded for a zoomed part is kept here and merged in.
     const extraPoints = new Map<string, Point[]>();
     const toPoints = (metrics: Metric[]): Point[] => metrics.map((item) => ({ x: item.iteration, reward: item.reward_mean, loss: item.vf_error_after ?? null }));
@@ -316,7 +321,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         for (const job of cloudJobs) {
             if (!checked.has(`cloud:${job.id}`)) continue;
             const cached = cloudDetails.get(job.id);
-            if (cached && (cached.fetchedAt === Number.POSITIVE_INFINITY || now - cached.fetchedAt < 9000)) continue;
+            if (cached && (cached.fetchedAt === Number.POSITIVE_INFINITY || now - cached.fetchedAt < (cached.series.points.length ? 9000 : 4000))) continue;
             try {
                 const detail = await deps.cloudJob(job.id);
                 // Merged with what is already there: GPUs rented before today only send the newest 300 iterations.
@@ -328,11 +333,93 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                     .filter((item): item is { name: string; n: number } => item.n !== null)
                     .map((item) => ({ x: Math.min(Math.max(1, item.n + 1), maxX), name: item.name, id: `${job.id}/${item.name}`, playable: false }))
                     .sort((a, b) => a.x - b.x);
-                cloudDetails.set(job.id, { fetchedAt: now, series: { ...cloudStub(job), points, checkpoints } });
+                cloudDetails.set(job.id, { fetchedAt: now, live: detail.live, ahead: detail.ahead, series: { ...cloudStub(job), points, checkpoints } });
                 if (job.endedAt) cloudDetails.get(job.id)!.fetchedAt = Number.POSITIVE_INFINITY;
             } catch { /* keep the stub; the cloud panel shows the error */ }
         }
         render();
+    }
+
+    const stopping = new Map<string, number>(); // runs asked to stop, since when
+    let playingWait: Wait | null = null;
+    const watched = new Map<string, { wait: Wait; seen: number }>();
+    /** A time of the server or the rented GPU on this browser's clock. */
+    const onThisClock = (time: number, serverNow: number) => Date.now() - Math.max(0, serverNow - time);
+
+    function setupWait(session: CloudSession): Wait | null {
+        if (session.endedAt || session.readyAt || !["booting", "setup", "warming"].includes(session.phase)) return null;
+        const times = cloud?.setupSeconds ?? {};
+        return {
+            title: `Preparing the rented ${session.gpu}`,
+            reason: session.phase === "warming" ? "Last step: Isaac Sim starts for the first time on this machine and builds its caches."
+                : session.container ? "The machine is on; it is loading the training code."
+                : "RunPod is starting the machine and downloading Isaac Sim, which is the longest part.",
+            since: session.createdAt + (clockSkew ?? 0),
+            seconds: times[session.gpu] ?? times[""] ?? 270,
+        };
+    }
+    function waitOf(item: Series): Wait | null {
+        if (!item.live) return null;
+        const since = stopping.get(item.key);
+        if (since !== undefined) {
+            return { title: `Stopping “${item.name}”`, reason: "Isaac Sim is shutting down; the checkpoints so far are kept.", since,
+                seconds: expected(`stop:${item.source}`, item.source === "cloud" ? 35 : 8), learn: `stop:${item.source}` };
+        }
+        if (item.points.length) return null;
+        const learn = `start:${item.source}:${item.task}`;
+        const startup = expected(learn, 30);
+        const starting = (from: number): Wait => ({ title: `Starting “${item.name}”`,
+            reason: "Isaac Sim is starting and building the scene; the curve begins with the first iteration.", since: from, seconds: startup, learn });
+        if (item.source === "local") return starting(Math.min(Date.now(), item.createdAt));
+        const job = cloudJobs.find((candidate) => candidate.id === item.id);
+        const detail = cloudDetails.get(item.id);
+        const session = cloud?.sessions.find((candidate) => candidate.id === job?.session);
+        const setup = session && setupWait(session);
+        if (setup) return { ...setup, title: `“${item.name}” waits for the rented ${session.gpu}` };
+        const live = detail?.live, ahead = detail?.ahead;
+        if (live?.phase === "training" && live.started_at && live.now) return starting(detail!.fetchedAt - Math.max(0, live.now - live.started_at) * 1000);
+        const fetched = detail?.fetchedAt ?? Date.now();
+        const queuedAt = live?.started_at && live.now ? fetched - Math.max(0, live.now - live.started_at) * 1000
+            : onThisClock(item.createdAt, Date.now() - (clockSkew ?? 0));
+        if (ahead) {
+            const others = ahead.runsBetween ? ` ${ahead.runsBetween} more ${ahead.runsBetween === 1 ? "run is" : "runs are"} in between, which adds to this.` : "";
+            if (ahead.finishedAt) {
+                return { title: `“${item.name}” starts next`,
+                    reason: `The GPU is still saving the checkpoints of “${ahead.name}” (${ahead.uploadsLeft} left).${others}`,
+                    since: Math.max(queuedAt, fetched - (ahead.now - ahead.finishedAt) * 1000),
+                    seconds: Math.max(1, (fetched - Math.max(queuedAt, fetched - (ahead.now - ahead.finishedAt) * 1000)) / 1000 + ahead.uploadsLeft * 0.7 + 2) };
+            }
+            const ran = ahead.now - ahead.startedAt;
+            const byPace = ahead.iteration > 0 ? (ran / ahead.iteration) * (ahead.iterations - ahead.iteration) : Number.POSITIVE_INFINITY;
+            const byLimit = ahead.deadline ? Math.max(0, ahead.deadline - ahead.now) : Number.POSITIVE_INFINITY;
+            const left = Math.min(byPace, byLimit);
+            if (Number.isFinite(left)) {
+                return { title: `“${item.name}” waits in the queue`,
+                    reason: `The GPU is still training “${ahead.name}” (iteration ${ahead.iteration} of ${ahead.iterations}${byLimit < byPace ? "; its time limit ends it first" : ""}).${others}`,
+                    since: queuedAt, seconds: (fetched - queuedAt) / 1000 + left };
+            }
+        }
+        return { title: `Handing “${item.name}” to the ${job?.gpu ?? "GPU"}`, reason: "The website is passing the training to the rented GPU.", since: queuedAt, seconds: 10 };
+    }
+    function renderWaits(series: Series[]): void {
+        const now = Date.now();
+        const current: Wait[] = playingWait ? [playingWait] : [];
+        for (const item of series) {
+            if (!item.live) stopping.delete(item.key);
+            const before = watched.get(item.key);
+            const wait = checked.has(item.key) || stopping.has(item.key) ? waitOf(item) : null;
+            // Over: remember how long it really took, unless nobody was looking or it never got there.
+            const reached = before?.wait.learn?.startsWith("stop:") ? !item.live : item.points.length > 0;
+            if (before?.wait.learn && before.wait.learn !== wait?.learn) {
+                if (reached && now - before.seen < 20000) learnDuration(before.wait.learn, (now - before.wait.since) / 1000);
+                watched.delete(item.key);
+            }
+            if (!wait) continue;
+            if (wait.learn) watched.set(item.key, { wait, seen: now });
+            current.push(wait);
+        }
+        waits.hidden = !current.length;
+        waits.replaceChildren(...current.map(waitMeter));
     }
 
     function check(key: string): void {
@@ -380,19 +467,25 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 : `${item.status}${last ? ` · ${last.x} it · reward ${formatValue(last.reward)}` : ""}`;
             text.append(name, el("span", `tp-run-meta${item.live ? " live" : ""}`, `${where} · ${filter ? "" : `${deps.taskName(item.task)} · `}${progress}`));
             row.append(box, key, text);
-            if (item.canStop) {
+            if (item.canStop && !stopping.has(item.key)) {
                 const stop = el("button", "tp-stop", "Stop");
                 stop.type = "button";
                 stop.dataset.tip = "Cancel this training run (checkpoints so far are kept)";
                 stop.addEventListener("click", (event) => {
                     event.preventDefault();
                     if (!confirm(`Stop training "${item.name}"? Checkpoints saved so far are kept${item.source === "cloud" ? "; the RunPod GPU is released afterwards" : ""}.`)) return;
-                    const stopping = item.source === "cloud"
+                    stopping.set(item.key, Date.now());
+                    render();
+                    const request = item.source === "cloud"
                         ? cloud!.cancel(item.id)
                         : deps.request(`/runs/${encodeURIComponent(item.id)}/cancel`, { method: "POST" }).then(() => undefined);
-                    void stopping
+                    void request
                         .then(() => refreshLocal())
-                        .catch((error: unknown) => { message.textContent = error instanceof Error ? error.message : "Could not cancel."; });
+                        .catch((error: unknown) => {
+                            stopping.delete(item.key);
+                            message.textContent = error instanceof Error ? error.message : "Could not cancel.";
+                            render();
+                        });
                 });
                 row.append(stop);
             }
@@ -426,9 +519,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         if (!shown.length || !values.length) {
             empty.hidden = false;
             empty.textContent = !shown.length ? "Tick a run on the left to see its curve."
-                : shown.some((item) => item.live) && shown.every((item) => !item.live || item.status === "waiting for the GPU")
-                    ? "In the queue: starts once the rented GPU is ready and has finished the previous run, including saving its checkpoints."
-                : shown.some((item) => item.live) ? "Waiting for the first training iteration… (the trainer needs about 25 s to start)"
+                : shown.some((item) => item.live) ? "The curve appears here with the first iteration; what it is waiting for is shown above."
                 : "No iterations recorded.";
             zoomBar.hidden = true;
             legend.replaceChildren();
@@ -623,6 +714,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     function render(): void {
         const series = allSeries();
         renderFilter(series);
+        renderWaits(series); // first: it notices runs that just ended
         renderRuns(series);
         renderChart(series);
         renderTable(series);
@@ -631,9 +723,15 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     async function play(item: Series, checkpoint: Checkpoint): Promise<void> {
         if (busyPlay) return;
         busyPlay = true;
-        message.textContent = `Loading ${checkpoint.name} of "${item.name}" into the live simulation…`;
+        message.textContent = "";
+        const learn = deps.currentTask() === item.task ? "play:same" : "play:switch";
+        playingWait = { title: `Loading ${checkpoint.name} of “${item.name}”`,
+            reason: learn === "play:same" ? "The live simulation is switching to this policy." : "The live simulation changes to this run's task first, then loads the policy.",
+            since: Date.now(), seconds: expected(learn, learn === "play:same" ? 8 : 25), learn };
+        render();
         try {
             await deps.play(item.task, checkpoint.id);
+            if (deps.playingCheckpoint() === checkpoint.id) learnDuration(learn, (Date.now() - playingWait.since) / 1000);
             message.textContent = deps.playingCheckpoint() === checkpoint.id
                 ? `Playing ${checkpoint.name} (iteration ${checkpoint.x}) of "${item.name}" in the live simulation.`
                 : `Could not start ${checkpoint.name} — see the simulation status above.`;
@@ -641,6 +739,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             message.textContent = error instanceof Error ? error.message : "Could not play this checkpoint.";
         } finally {
             busyPlay = false;
+            playingWait = null;
             render();
         }
     }
@@ -799,14 +898,13 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         return 1;
     }
     function sessionState(item: CloudSession): string {
-        const now = Date.now() - (clockSkew ?? 0);
         if (item.endedAt || item.phase === "ended") return "ended";
         if (item.phase === "ending") return "ending";
         if (item.phase === "failed") return "failed";
-        if (item.phase === "training") return "training";
+        if (item.phase === "training") return cloudJobs.find((job) => job.id === item.current)?.endedAt ? "saving checkpoints" : "training";
         if (item.phase === "ready") return "ready";
-        if (item.phase === "warming") return `warming up Isaac · ${minutesText(now - item.createdAt)}`;
-        return `${item.container ? "loading Isaac" : "renting · downloading Isaac"} · ${minutesText(now - item.createdAt)}`;
+        if (item.phase === "warming") return "warming up Isaac";
+        return item.container ? "loading Isaac" : "renting · downloading Isaac";
     }
     let clockSkew: number | null = null;
     function renderUnits(): void {
@@ -841,12 +939,14 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             }
             const facts: string[] = [];
             const running = cloudJobs.find((job) => job.id === item.current);
-            if (running) facts.push(`training “${running.name}”`);
+            if (running) facts.push(`${running.endedAt ? "saving checkpoints of" : "training"} “${running.name}”`);
             if (item.queued.length) facts.push(`${item.queued.length} waiting`);
             facts.push(`on for ${minutesText((item.endedAt ?? now) - item.createdAt)}`, `${item.cost < 0.01 ? "<0.01" : item.cost.toFixed(2)} $ so far`, `${item.costPerHr.toFixed(2)} $/h`);
             if (step >= 0 && item.idleEnds) facts.push(`turns off in ${minutesText(item.idleEnds - now)} if unused`);
             if (step >= 0) facts.push(`ends at ${new Date(item.until + (clockSkew ?? 0)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} at the latest`);
             if (item.note) facts.push(item.note);
+            const setup = setupWait(item);
+            if (setup) main.append(waitMeter(setup));
             main.append(el("small", "", facts.join(" · ")));
             card.append(chip, main);
             if (step >= 0) {
@@ -901,15 +1001,13 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                     num_envs: Number(startEnvs.value), name, seed: Math.floor(Math.random() * 100000),
                 }),
             }).then((run) => {
-                message.textContent = "Training started on this PC — the curve appears after the first iteration.";
+                message.textContent = "";
                 follow(`local:${run.id}`, task);
                 return refreshLocal();
             })
             : taskBundle(task).then((bundle) => cloud!.start({ task, session: session.id, iterations: Number(startIterations.value) || 50,
                 numEnvs: Number(startEnvs.value), maxMinutes: Number(startMinutes.value) || 15, name, bundle })).then((job) => {
-                message.textContent = job.phase === "queued" && !(session.phase === "ready")
-                    ? `Queued on ${job.gpu}: it starts by itself as soon as the GPU is ready.`
-                    : `Training sent to ${job.gpu} — the curve appears after the first iterations.`;
+                message.textContent = "";
                 follow(`cloud:${job.id}`, task);
                 render();
             });
@@ -945,6 +1043,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             clockSkew = adapter.sessions[0] ? Date.now() - adapter.sessions[0].now : clockSkew;
             syncStartDefaults();
             renderUnits();
+            renderWaits(allSeries());
             void refreshCloudChecked();
         },
         refresh(): void { void refreshLocal(); },
