@@ -53,6 +53,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             return;
         }
         if (body.length < 16) throw new HttpError(400, "Empty checkpoint.");
+        // GPUs rented before the agent chose for itself send every checkpoint in order and fall behind a fast
+        // training: old ones right next to a stored one are acknowledged unstored, so it catches up.
+        const spacing = job.iterations / MAX_SAVED_PER_JOB;
+        const n = Number(name.match(/\d+/)?.[0]);
+        if (n < job.iteration - 2 * spacing && (await savedCheckpoints(job.id)).some((item) => Math.abs(Number(item.name.match(/\d+/)?.[0]) - n) < spacing)) {
+            res.status(200).json({ ok: true });
+            return;
+        }
         await put(checkpointPath(job.id, name), body, {
             access: "private", addRandomSuffix: false, allowOverwrite: true, contentType: "application/octet-stream",
         });
