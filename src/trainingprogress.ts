@@ -555,7 +555,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         else if (!cloud.configured) note("RunPod is not configured on this site.");
         else if (!cloudTask) {
             const names = cloud.tasks.map((id) => deps.taskName(id).split(" · ")[0]).join(", ");
-            note(`"${deps.taskName(startTask.value).split(" · ")[0]}" cannot run on RunPod yet — its lab assets exist only on this PC. In the cloud: ${names}.`);
+            note(`"${deps.taskName(startTask.value).split(" · ")[0]}" cannot be trained on RunPod yet. In the cloud: ${names}.`);
         } else {
             const free = gpus.filter((item) => item.free);
             const busy = gpus.filter((item) => !item.free);

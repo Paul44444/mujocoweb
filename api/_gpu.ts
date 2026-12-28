@@ -62,6 +62,10 @@ export type GpuOffer = {
 export const TASKS = [
     { id: "state", label: "Franka lifts a cube", detail: "Isaac Lab · RSL-RL PPO · state observations (neural policy)" },
     { id: "cartpole", label: "Cart-pole balance (quick)", detail: "Isaac Lab · RSL-RL PPO · learns in about a minute once Isaac has started" },
+    // Lab tasks: their meshes live in the backend repo the pod downloads, so they run anywhere.
+    { id: "labware_lift", label: "Test tube lift", detail: "Isaac Lab · RSL-RL PPO · Franka lifts a test tube from the rack" },
+    { id: "labware", label: "Labware placement", detail: "Isaac Lab · RSL-RL PPO · Franka places a test tube into the rack" },
+    { id: "rack_insert", label: "Upright tube rack insert", detail: "Isaac Lab · RSL-RL PPO · Franka inserts an upright tube" },
 ];
 
 const IMAGE = process.env.GPU_IMAGE ?? "nvcr.io/nvidia/isaac-lab:2.2.0";
