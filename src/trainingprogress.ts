@@ -33,7 +33,7 @@ export type TrainingProgressDeps = {
 };
 
 type Point = { x: number; reward: number; loss: number | null };
-type Checkpoint = { x: number; name: string; id: string; playable: boolean; manual: boolean };
+type Checkpoint = { x: number; name: string; id: string; manual: boolean };
 type Series = {
     key: string; source: "local" | "cloud"; id: string; name: string; task: string;
     status: string; live: boolean; createdAt: number; totalIterations: number | null;
@@ -273,7 +273,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         const checkpoints = run.checkpoints
             .map((name) => ({ name, n: checkpointNumber(name) }))
             .filter((item): item is { name: string; n: number } => item.n !== null && item.name.endsWith(".pt"))
-            .map((item) => ({ x: Math.min(Math.max(1, item.n - offset + 1), Math.max(1, maxX)), name: item.name, id: `${run.id}/${item.name}`, playable: true, manual: run.manual_checkpoints?.includes(item.name) ?? false }))
+            .map((item) => ({ x: Math.min(Math.max(1, item.n - offset + 1), Math.max(1, maxX)), name: item.name, id: `${run.id}/${item.name}`, manual: run.manual_checkpoints?.includes(item.name) ?? false }))
             .sort((a, b) => a.x - b.x);
         const stamp = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(run.id);
         const createdAt = run.status.started_at ? run.status.started_at * 1000
@@ -335,7 +335,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 const checkpoints = [...names]
                     .map((name) => ({ name, n: checkpointNumber(name) }))
                     .filter((item): item is { name: string; n: number } => item.n !== null)
-                    .map((item) => ({ x: Math.min(Math.max(1, item.n + 1), maxX), name: item.name, id: `${job.id}/${item.name}`, playable: false, manual: manual.has(item.name) }))
+                    .map((item) => ({ x: Math.min(Math.max(1, item.n + 1), maxX), name: item.name, id: `cloud-${job.id}/${item.name}`, manual: manual.has(item.name) }))
                     .sort((a, b) => a.x - b.x);
                 cloudDetails.set(job.id, { fetchedAt: now, live: detail.live, ahead: detail.ahead, series: { ...cloudStub(job), points, checkpoints } });
                 if (job.endedAt) cloudDetails.get(job.id)!.fetchedAt = Number.POSITIVE_INFINITY;
@@ -648,10 +648,10 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 const room = sx(checkpoint.x) - previousX >= 14 && (newest || sx(visible.at(-1)!.x) - sx(checkpoint.x) >= 14);
                 if (!room && !playing && !newest && !checkpoint.manual) continue;
                 previousX = sx(checkpoint.x);
-                const group = svg("g", { class: `tp-ckpt${checkpoint.playable ? " playable" : ""}${playing ? " playing" : ""}` });
+                const group = svg("g", { class: `tp-ckpt playable${playing ? " playing" : ""}` });
                 const cx = sx(checkpoint.x), cy = sy(value);
                 group.append(svg("circle", { cx, cy, r: 12, fill: "transparent" }));
-                const mark = { fill: checkpoint.playable ? color : "#121216", stroke: playing ? "#f4f4f5" : checkpoint.playable ? "#121216" : color, "stroke-width": 2 };
+                const mark = { fill: color, stroke: playing ? "#f4f4f5" : "#121216", "stroke-width": 2 };
                 if (checkpoint.manual) {
                     const r = playing ? 9 : 7.5;
                     group.append(svg("path", { d: `M${cx} ${cy - r}L${cx + r} ${cy}L${cx} ${cy + r}L${cx - r} ${cy}Z`, ...mark, "stroke-linejoin": "round" }));
@@ -662,16 +662,14 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                     group.append(tag);
                 }
                 const describe = `${item.name} · ${checkpoint.name}${checkpoint.manual ? " (made by you)" : ""} · iteration ${checkpoint.x} · ${metric} ${formatValue(value)}`;
-                const tipText = checkpoint.playable ? `${describe}\nClick to play it in the live simulation` : `${describe}\nSaved on RunPod — playing cloud checkpoints in the simulation comes next`;
+                const tipText = `${describe}\nClick to play it in the live simulation`;
                 group.setAttribute("aria-label", tipText.replace("\n", " — "));
-                group.addEventListener("pointerenter", () => showTip(cx, cy, [{ color, value, name: `${checkpoint.name} (iteration ${checkpoint.x}${checkpoint.manual ? ", made by you" : ""})` }], checkpoint.playable ? "Click to play in the simulation" : "Cloud checkpoint · playback not available yet"));
+                group.addEventListener("pointerenter", () => showTip(cx, cy, [{ color, value, name: `${checkpoint.name} (iteration ${checkpoint.x}${checkpoint.manual ? ", made by you" : ""})` }], item.source === "cloud" ? "Click to fetch it from RunPod and play it in the simulation" : "Click to play in the simulation"));
                 group.addEventListener("pointerleave", () => { tooltip.hidden = true; });
-                if (checkpoint.playable) {
-                    group.setAttribute("tabindex", "0");
-                    group.setAttribute("role", "button");
-                    group.addEventListener("click", () => void play(item, checkpoint));
-                    group.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void play(item, checkpoint); } });
-                }
+                group.setAttribute("tabindex", "0");
+                group.setAttribute("role", "button");
+                group.addEventListener("click", () => void play(item, checkpoint));
+                group.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void play(item, checkpoint); } });
                 chart.append(group);
             }
         }
@@ -760,12 +758,10 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 const value = valueAt(item, checkpoint.x);
                 row.append(el("td", "", item.name), el("td", "", `${checkpoint.manual ? "◆ " : ""}${checkpoint.name}`), el("td", "", String(checkpoint.x)), el("td", "", value === null ? "–" : formatValue(value)));
                 const cell = el("td");
-                if (checkpoint.playable) {
-                    const button = el("button", "secondary-button", deps.playingCheckpoint() === checkpoint.id ? "Playing" : "Play");
-                    button.type = "button";
-                    button.addEventListener("click", () => void play(item, checkpoint));
-                    cell.append(button);
-                } else cell.textContent = "cloud";
+                const button = el("button", "secondary-button", deps.playingCheckpoint() === checkpoint.id ? "Playing" : "Play");
+                button.type = "button";
+                button.addEventListener("click", () => void play(item, checkpoint));
+                cell.append(button);
                 row.append(cell);
                 table.append(row);
             }
@@ -786,13 +782,31 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         busyPlay = true;
         message.textContent = "";
         const learn = deps.currentTask() === item.task ? "play:same" : "play:switch";
-        playingWait = { title: `Loading ${checkpoint.name} of “${item.name}”`,
-            reason: learn === "play:same" ? "The live simulation is switching to this policy." : "The live simulation changes to this run's task first, then loads the policy.",
-            since: Date.now(), seconds: expected(learn, learn === "play:same" ? 8 : 25), learn };
-        render();
+        const loading = expected(learn, learn === "play:same" ? 8 : 25);
+        const cloudRun = item.source === "cloud";
+        const title = `Loading ${checkpoint.name} of “${item.name}”`;
         try {
+            if (cloudRun) {
+                const fetching = { since: Date.now(), learn: "play:fetch" };
+                const seconds = expected(fetching.learn, 8);
+                playingWait = { title, since: fetching.since, seconds: seconds + loading,
+                    reason: "Step 1 of 2: the home PC is fetching the checkpoint from RunPod and checking that it contains only a policy." };
+                render();
+                try {
+                    const result = await deps.request<{ fetched: boolean }>("/cloud-checkpoints", { method: "POST", body: JSON.stringify({ job: item.id, name: checkpoint.name }) });
+                    if (result.fetched) learnDuration(fetching.learn, (Date.now() - fetching.since) / 1000);
+                } catch (error) {
+                    throw error instanceof TypeError ? new Error("The home PC, which runs the live simulation, cannot be reached right now.") : error;
+                }
+            }
+            const started = Date.now();
+            playingWait = { title, since: cloudRun ? playingWait!.since : started,
+                seconds: loading + (cloudRun ? (started - playingWait!.since) / 1000 : 0),
+                reason: (cloudRun ? "Step 2 of 2: " : "") + (learn === "play:same" ? "the live simulation is switching to this policy." : "the live simulation changes to this run's task first, then loads the policy.") };
+            if (!cloudRun) playingWait.reason = playingWait.reason[0].toUpperCase() + playingWait.reason.slice(1);
+            render();
             await deps.play(item.task, checkpoint.id);
-            if (deps.playingCheckpoint() === checkpoint.id) learnDuration(learn, (Date.now() - playingWait.since) / 1000);
+            if (deps.playingCheckpoint() === checkpoint.id) learnDuration(learn, (Date.now() - started) / 1000);
             message.textContent = deps.playingCheckpoint() === checkpoint.id
                 ? `Playing ${checkpoint.name} (iteration ${checkpoint.x}) of "${item.name}" in the live simulation.`
                 : `Could not start ${checkpoint.name} — see the simulation status above.`;
