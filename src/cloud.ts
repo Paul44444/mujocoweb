@@ -18,7 +18,7 @@ type Session = {
     current: string | null; note: string | null; cost: number; now: number; queued: string[]; runs: number;
 };
 type Overview = {
-    limits: { idleMinutes: number; maxMinutes: number; maxConcurrent: number; maxIterations: number; envs: number[]; monthlyBudget: number; setupMinutes: number };
+    limits: { idleMinutes: number; maxMinutes: number; maxIterations: number; envs: number[]; monthlyBudget: number; setupMinutes: number };
     gpus: Gpu[];
     budget: { spent: number; remaining: number };
     account: { spendPerHour: number };
@@ -100,7 +100,7 @@ export async function cloudJobDetail(id: string): Promise<{ live: Live | null; s
 export type CloudAdapter = {
     configured: boolean; jobs: Job[];
     envs: number[]; maxIterations: number; maxMinutes: number; setupMinutes: number;
-    sessions: Session[]; maxSessions: number; idleMinutes: number;
+    sessions: Session[]; idleMinutes: number;
     gpuOptions(): HTMLElement[];
     costHint(gpu: string, minutes: number): string;
     rent(gpu: string): Promise<Session>;
@@ -219,7 +219,7 @@ export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLE
     function publishAdapter(data: Overview): void {
         progress?.setCloud({
             configured: data.configured, jobs: data.jobs, sessions: data.sessions ?? [],
-            maxSessions: data.limits.maxConcurrent, idleMinutes: data.limits.idleMinutes,
+            idleMinutes: data.limits.idleMinutes,
             envs: data.limits.envs,
             maxIterations: data.limits.maxIterations, maxMinutes: data.limits.maxMinutes, setupMinutes: data.limits.setupMinutes,
             gpuOptions: () => [...gpuSelect.children].map((child) => child.cloneNode(true) as HTMLElement),

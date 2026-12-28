@@ -37,10 +37,11 @@ export const LIMITS = {
     // training clock starts; this much extra time is allowed and budgeted.
     setupMinutes: 25,
     lingerSeconds: 180,
-    maxMinutes: 60, maxConcurrent: 2, maxIterations: 1500, envs: [16, 32, 64, 128, 256, 512, 1024, 2048, 4096],
+    // Sanity bounds for typing errors, not limits on what may be done.
+    maxMinutes: 1440, maxIterations: 1000000, envs: [16, 32, 64, 128, 256, 512, 1024, 2048, 4096],
     // A rented GPU is a session: it stays on for further trainings while the website is
     // open and frees itself after idleMinutes without use, or at sessionHours at the latest.
-    sessionHours: 8, idleMinutes: 20,
+    sessionHours: 24, idleMinutes: 20,
 };
 
 // Isaac Sim renders with RTX (ray-tracing) cores, so data-center cards without
@@ -508,7 +509,6 @@ export async function createSession(req: VercelRequest, store: Store): Promise<S
     const body = (req.body ?? {}) as Record<string, unknown>;
     const active = store.sessions.filter((session) => !session.endedAt);
     const client = clientHash(req);
-    if (active.length >= LIMITS.maxConcurrent) throw new HttpError(429, `${LIMITS.maxConcurrent} cloud GPUs are already running. Use one of them or give one back.`);
 
     const offers = (await gpuOffers()).filter((offer) => offer.price !== null);
     const wanted = typeof body.gpu === "string" ? body.gpu : "auto";
@@ -528,9 +528,11 @@ export async function createSession(req: VercelRequest, store: Store): Promise<S
     for (const { offer, cloud, price } of attempts) {
         // The session may last as long as the remaining budget pays for, at most sessionHours.
         const remaining = LIMITS.monthlyBudget - spending.total;
-        const hours = Math.min(LIMITS.sessionHours, remaining / price);
+        // GPUs that are already running use up the same monthly budget.
+        const running = active.reduce((sum, session) => sum + session.costPerHr, 0);
+        const hours = Math.min(LIMITS.sessionHours, remaining / (price + running));
         if (hours < 0.5) {
-            throw new HttpError(402, `The monthly budget of ${LIMITS.monthlyBudget} $ is almost used up (used ${spending.total.toFixed(2)} $).`);
+            throw new HttpError(402, `The monthly budget of ${LIMITS.monthlyBudget} $ would be used up within half an hour (used ${spending.total.toFixed(2)} $${running ? `, running GPUs cost ${running.toFixed(2)} $/h` : ""}).`);
         }
         try {
             const createdAt = Date.now();
@@ -573,8 +575,6 @@ export async function createJob(req: VercelRequest, store: Store): Promise<Job> 
     } else {
         session = await createSession(req, store);
     }
-    const busy = store.jobs.filter((job) => job.session === session.id && !job.endedAt && !FINAL_PHASES.has(job.phase));
-    if (busy.length >= 3) throw new HttpError(429, "Three trainings are already waiting on this GPU.");
     const job: Job = {
         id: `${session.id}-${crypto.randomBytes(3).toString("hex")}`, podName: session.podName, session: session.id, dispatched: false,
         seed: Math.floor(Math.random() * 1e6), name: run.name, task: run.task, bundle, iterations: run.iterations, numEnvs: run.numEnvs,

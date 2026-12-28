@@ -562,25 +562,21 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         else if (!cloud.configured) note("RunPod is not configured on this site.");
         else {
             for (const item of mine) option(`session:${item.id}`, `${item.gpu} · ${sessionState(item)} · ${item.costPerHr.toFixed(2)} $/h`, true, "rented");
-            if (mine.length < cloud.maxSessions) {
-                note(`${mine.length ? "Rent another one: " : ""}The first start takes about 5–10 min (renting and loading Isaac). Then the GPU stays on while you work and trainings start like on this PC. It turns itself off ${cloud.idleMinutes} min after you stop using the site.`);
-                const free = gpus.filter((item) => item.free);
-                const busy = gpus.filter((item) => !item.free && item.value !== "runpod:auto");
-                for (const item of free) option(item.value, item.text, true);
-                if (!free.length) note("RunPod has no suitable card free right now — stock changes by the minute.");
-                if (busy.length) {
-                    const toggle = el("button", "tp-picker-more", showBusy ? `Hide ${busy.length} cards that are not available now` : `Show ${busy.length} cards that are not available now`);
-                    toggle.type = "button";
-                    toggle.addEventListener("click", () => {
-                        showBusy = !showBusy;
-                        renderTargets(true);
-                        targetList.querySelector<HTMLButtonElement>(".tp-picker-more")?.focus();
-                    });
-                    items.push(toggle);
-                    if (showBusy) for (const item of busy) option(item.value, item.text, false);
-                }
-            } else {
-                note(`At most ${cloud.maxSessions} rented GPU${cloud.maxSessions === 1 ? "" : "s"} at a time — end one below to rent another.`);
+            note(`${mine.length ? "Rent another one: " : ""}The first start takes about 5–10 min (renting and loading Isaac). Then the GPU stays on while you work and trainings start like on this PC. It turns itself off ${cloud.idleMinutes} min after you stop using the site.`);
+            const free = gpus.filter((item) => item.free);
+            const busy = gpus.filter((item) => !item.free && item.value !== "runpod:auto");
+            for (const item of free) option(item.value, item.text, true);
+            if (!free.length) note("RunPod has no suitable card free right now — stock changes by the minute.");
+            if (busy.length) {
+                const toggle = el("button", "tp-picker-more", showBusy ? `Hide ${busy.length} cards that are not available now` : `Show ${busy.length} cards that are not available now`);
+                toggle.type = "button";
+                toggle.addEventListener("click", () => {
+                    showBusy = !showBusy;
+                    renderTargets(true);
+                    targetList.querySelector<HTMLButtonElement>(".tp-picker-more")?.focus();
+                });
+                items.push(toggle);
+                if (showBusy) for (const item of busy) option(item.value, item.text, false);
             }
         }
         targetList.replaceChildren(...items);
@@ -655,7 +651,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 ? `Runs on the rented ${session.gpu} (${session.costPerHr.toFixed(2)} $/h while it is rented)${session.phase === "training" ? " after the training that is running there" : ""}; Isaac starts in well under a minute.`
                 : `The rented ${session.gpu} is still starting (${sessionState(session)}). A training you start now waits and begins by itself.`;
         } else {
-            startIterations.max = "2000";
+            startIterations.removeAttribute("max");
             startHint.textContent = task.id === "cartpole"
                 ? "Free on the home GPU. Learns to balance in about a minute, including ~25 s trainer start."
                 : "Free on the home GPU. Robot tasks need much longer (tens of minutes to hours) for a clear result.";
