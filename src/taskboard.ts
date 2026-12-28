@@ -56,6 +56,14 @@ const ROWS: Row[] = [
         ],
     },
     {
+        name: "Classic control · quick training",
+        engine: "NVIDIA Isaac Lab",
+        description: "Learns in about a minute on the home GPU — for trying the training panel.",
+        tiles: [
+            {engine: "isaaclab", task: "cartpole", title: "Cart-pole balance", detail: "Keep the pole upright by moving the cart", estimateSec: 8, tags: ["PPO", "~1 min training"]},
+        ],
+    },
+    {
         name: "Adroit hand",
         engine: "MuJoCo · DAPG",
         description: "24-DoF Shadow-style hand with DAPG policies.",

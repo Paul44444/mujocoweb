@@ -6,7 +6,8 @@ import {EditorState} from "@codemirror/state";
 import {EditorView, keymap} from "@codemirror/view";
 import {captureEvent, initializeAnalytics} from "./analytics";
 import {initBuilder} from "./builder";
-import {initCloud} from "./cloud";
+import {cloudJobDetail, initCloud} from "./cloud";
+import {initTrainingProgress} from "./trainingprogress";
 import {icon, initTooltips} from "./icons";
 import {frameToThumbnail, initTaskBoard, type TileRef} from "./taskboard";
 
@@ -131,6 +132,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
               <option value="incubator">Labware · Rack → Incubator</option>
               <option value="cell_lab">Cell culture laboratory · Cube Lift</option>
               <option value="cell_lab_incubator">Cell culture laboratory · Tube → Incubator</option>
+              <option value="cartpole">Cart-pole · quick training demo (~1 min)</option>
             </select>
             <button id="sceneAccountButton" class="setup-button" type="button" aria-controls="sceneAccountPanel" aria-expanded="false">
               <span aria-hidden="true">◎</span><span id="sceneAccountLabel">User: Guest</span>
@@ -159,7 +161,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
             <button id="taskBoardButton" class="setup-button icon-only" type="button" data-tip="Environments &amp; tasks overview" aria-label="Environments and tasks overview">${icon("grid")}</button>
             <button id="codeEditorButton" class="setup-button icon-only" type="button" aria-controls="codeEditorPane" aria-expanded="false" data-tip="Code editor" aria-label="Code editor">${icon("code")}</button>
             <button id="trainingButton" class="setup-button icon-only" type="button" aria-controls="trainingPanel" aria-expanded="false" data-tip="Training on the backend computer" aria-label="Training on the backend computer">${icon("training")}</button>
-            <button id="cloudButton" class="setup-button icon-only" type="button" aria-controls="cloudPanel" aria-expanded="false" data-tip="Cloud GPU: train on a rented RunPod GPU" aria-label="Cloud GPU: train on a rented RunPod GPU">${icon("cloud")}</button>
+            <button id="cloudButton" class="setup-button icon-only" type="button" aria-controls="cloudPanel" aria-expanded="false" data-tip="Training: progress chart, checkpoints, this PC and RunPod GPUs" aria-label="Training panel">${icon("cloud")}</button>
             <button id="demoModeButton" class="setup-button icon-only demo-icon" type="button" aria-controls="demoPanel" aria-expanded="false" data-tip="Demonstration mode: record keyboard demos" aria-label="Demonstration mode: record keyboard demos">${icon("record")}</button>
             <button id="isaacDesktopButton" class="setup-button icon-only" type="button" data-tip="Open the current scene in Isaac Lab on the backend computer" aria-label="Open the current scene in Isaac Lab on the backend computer">${icon("monitor")}</button>
             <button id="sceneEditButton" class="setup-button icon-only" type="button" hidden data-tip="Edit scene" aria-label="Edit scene">${icon("edit")}</button>
@@ -967,7 +969,11 @@ let pinchDistance: number | null = null;
 let cameraGestureMoved = false;
 let suppressSimulationClick = false;
 type SimulationEngine = "isaaclab" | "mujoco";
-type IsaacTask = "state" | "vision" | "labware_lift" | "labware" | "graspgen" | "rack_insert" | "rack_vision" | "rack_five" | "incubator" | "cell_lab" | "cell_lab_incubator";
+type IsaacTask = "state" | "vision" | "labware_lift" | "labware" | "graspgen" | "rack_insert" | "rack_vision" | "rack_five" | "incubator" | "cell_lab" | "cell_lab_incubator" | "cartpole";
+const ISAAC_TASK_IDS: readonly IsaacTask[] = ["state", "vision", "labware_lift", "labware", "graspgen", "rack_insert", "rack_vision", "rack_five", "incubator", "cell_lab", "cell_lab_incubator", "cartpole"];
+function isIsaacTask(value: unknown): value is IsaacTask {
+    return typeof value === "string" && (ISAAC_TASK_IDS as readonly string[]).includes(value);
+}
 function isCellLabTask(task: unknown): task is "cell_lab" | "cell_lab_incubator" {
     return task === "cell_lab" || task === "cell_lab_incubator";
 }
@@ -977,6 +983,7 @@ let selectedSimulationEngine: SimulationEngine = "isaaclab";
 let selectedIsaacTask: IsaacTask = "state";
 
 function isaacTaskName(task: IsaacTask): string {
+    if (task === "cartpole") return "Cart-pole · quick training demo";
     if (task === "cell_lab_incubator") return "Cell culture lab · Tube → Incubator";
     if (task === "cell_lab") return "Cell culture laboratory";
     if (task === "incubator") return "Rack → Incubator";
@@ -2738,7 +2745,31 @@ aiAssistantClearButton.addEventListener("click", () => {
     aiAssistantInput.focus();
 });
 aiAssistantSceneButton.addEventListener("click", () => void buildAssistantScene());
-initCloud(document.querySelector<HTMLButtonElement>("#cloudButton")!);
+const trainingProgress = initTrainingProgress({
+    request: trainingRequest,
+    cloudJob: cloudJobDetail,
+    currentTask: () => selectedIsaacTask,
+    taskName: (task) => isIsaacTask(task) ? isaacTaskName(task) : task,
+    playingCheckpoint: () => activePolicyCheckpoint,
+    play: playTrainingCheckpoint,
+    isVisible: () => !document.querySelector("#cloudPanel")?.classList.contains("collapsed"),
+});
+initCloud(document.querySelector<HTMLButtonElement>("#cloudButton")!, trainingProgress);
+
+/** Load a training checkpoint into the live simulation (switching task first if needed). */
+async function playTrainingCheckpoint(task: string, checkpointId: string): Promise<void> {
+    if (!isIsaacTask(task)) throw new Error("This run's task cannot be played in the simulation.");
+    const connected = socket !== null && socket.readyState === WebSocket.OPEN;
+    if (selectedSimulationEngine !== "isaaclab" || selectedIsaacTask !== task || !connected) {
+        await loadBoardTile({engine: "isaaclab", task});
+    }
+    await refreshCheckpoints();
+    if (![...checkpointSelect.options].some((option) => option.value === checkpointId)) {
+        checkpointSelect.append(new Option(checkpointId, checkpointId));
+    }
+    checkpointSelect.value = checkpointId;
+    await loadPolicyCheckpoint();
+}
 initTooltips();
 const taskBoard = initTaskBoard({
     root: document.querySelector<HTMLElement>("#taskBoard")!,
@@ -3067,7 +3098,7 @@ async function syncIsaacTaskSelection(): Promise<void> {
     if (selectedSimulationEngine !== "isaaclab" || isaacTaskSelect.disabled) return;
     try {
         const result = await trainingRequest<{task?: IsaacTask}>("/isaac-task");
-        const backendTask: IsaacTask = result.task === "vision" || result.task === "labware_lift" || result.task === "labware" || result.task === "graspgen" || result.task === "rack_insert" || result.task === "rack_vision" || result.task === "rack_five" || result.task === "incubator" || isCellLabTask(result.task) ? result.task : "state";
+        const backendTask: IsaacTask = isIsaacTask(result.task) ? result.task : "state";
         if (backendTask === selectedIsaacTask) return;
         selectedIsaacTask = backendTask;
         isaacTaskSelect.value = backendTask;
@@ -3124,7 +3155,7 @@ try {
     if (storedConfiguration) {
         const parsed = JSON.parse(storedConfiguration) as Partial<typeof defaultConfiguration> & {generatedObject?: GeneratedObject};
         selectedSimulationEngine = parsed.engine === "mujoco" ? "mujoco" : "isaaclab";
-        selectedIsaacTask = parsed.isaacTask === "vision" || parsed.isaacTask === "labware_lift" || parsed.isaacTask === "labware" || parsed.isaacTask === "graspgen" || parsed.isaacTask === "rack_insert" || parsed.isaacTask === "rack_vision" || parsed.isaacTask === "rack_five" || parsed.isaacTask === "incubator" || isCellLabTask(parsed.isaacTask) ? parsed.isaacTask : "state";
+        selectedIsaacTask = isIsaacTask(parsed.isaacTask) ? parsed.isaacTask : "state";
         activateEngineScene(selectedSimulationEngine);
         const storedTask = parsed.taskId && parsed.taskId in taskCatalog
             ? parsed.taskId as TaskId
@@ -4296,9 +4327,7 @@ document.querySelector<HTMLButtonElement>("#cellLabInspectButton")!.addEventList
 resetCameraButton.addEventListener("click", () => sendSimulationCommand({type: "camera_reset"}));
 isaacTaskSelect.addEventListener("change", () => {
     const value = isaacTaskSelect.value;
-    const task: IsaacTask = value === "vision" || value === "labware_lift" || value === "labware" || value === "graspgen" || value === "rack_insert" || value === "rack_vision" || value === "rack_five" || value === "incubator" || isCellLabTask(value)
-        ? value
-        : "state";
+    const task: IsaacTask = isIsaacTask(value) ? value : "state";
     if (task !== selectedIsaacTask) void selectIsaacTask(task);
 });
 simulationEngineSelect.addEventListener("change", () => {

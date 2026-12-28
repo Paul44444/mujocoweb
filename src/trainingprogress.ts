@@ -1,0 +1,547 @@
+// Training progress: one chart for local runs (this PC) and RunPod cloud jobs.
+// Reward (or value loss) per iteration, up to four runs overlaid for comparison,
+// checkpoints drawn on the curve. A local checkpoint plays in the live simulation
+// with one click.
+
+export type CloudJobRef = { id: string; name: string; task: string; phase: string; endedAt: number | null; createdAt: number; iteration: number };
+type CloudDetail = { live: { metrics: { iteration: number; reward_mean: number }[]; checkpoints: string[] } | null; saved?: { name: string }[] };
+
+type LocalRun = {
+    id: string;
+    status: { status?: string; iteration?: number; started_at?: number; error?: string };
+    config: { name?: string; engine?: string; isaac_task?: string; iterations?: number; num_envs?: number };
+    metrics: { iteration: number; reward_mean: number; vf_error_after?: number }[];
+    checkpoints: string[];
+};
+
+export type TrainingProgressDeps = {
+    request<T>(path: string, init?: RequestInit): Promise<T>;
+    cloudJob(id: string): Promise<CloudDetail>;
+    currentTask(): string;
+    taskName(task: string): string;
+    playingCheckpoint(): string | null;
+    play(task: string, checkpointId: string): Promise<void>;
+    isVisible(): boolean;
+};
+
+type Point = { x: number; reward: number; loss: number | null };
+type Checkpoint = { x: number; name: string; id: string; playable: boolean };
+type Series = {
+    key: string; source: "local" | "cloud"; id: string; name: string; task: string;
+    status: string; live: boolean; createdAt: number; totalIterations: number | null;
+    points: Point[]; checkpoints: Checkpoint[];
+};
+
+// Categorical slots 1–4, dark steps (validated on the panel surface #121216).
+const COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05"];
+const MAX_COMPARE = COLORS.length;
+const LIVE = new Set(["starting", "training", "paused", "booting", "isaac", "behavior_cloning"]);
+const LOCAL_TASKS: { id: string; iterations: number; envs: number }[] = [
+    { id: "cartpole", iterations: 60, envs: 2048 },
+    { id: "state", iterations: 300, envs: 256 },
+    { id: "vision", iterations: 300, envs: 128 },
+    { id: "labware_lift", iterations: 300, envs: 256 },
+    { id: "labware", iterations: 300, envs: 256 },
+    { id: "rack_insert", iterations: 300, envs: 256 },
+];
+const ENV_CHOICES = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+}
+function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}): SVGElementTagNameMap[K] {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+    return node;
+}
+function checkpointNumber(name: string): number | null {
+    const match = /(\d+)\.(?:pt|pickle)$/.exec(name);
+    return match ? Number(match[1]) : null;
+}
+function niceTicks(min: number, max: number, count = 5): number[] {
+    if (max - min < 1e-9) return [min];
+    const raw = (max - min) / count;
+    const magnitude = 10 ** Math.floor(Math.log10(raw));
+    const step = [1, 2, 2.5, 5, 10].map((factor) => factor * magnitude).find((candidate) => candidate >= raw) ?? raw;
+    const ticks: number[] = [];
+    for (let value = Math.ceil(min / step) * step; value <= max + step * 1e-6; value += step) ticks.push(Number(value.toFixed(6)));
+    return ticks;
+}
+function formatValue(value: number): string {
+    const magnitude = Math.abs(value);
+    return magnitude >= 100 ? value.toFixed(0) : magnitude >= 10 ? value.toFixed(1) : value.toFixed(2);
+}
+
+export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTMLElement; setCloudJobs(jobs: CloudJobRef[]): void; refresh(): void } {
+    const root = el("section", "tp");
+    root.setAttribute("aria-label", "Training progress");
+
+    const head = el("div", "tp-head");
+    const titleBox = el("div");
+    titleBox.append(el("strong", "", "Training progress"),
+        el("p", "tp-sub", "Reward per training iteration. Tick runs to compare them; the dots are saved checkpoints — click one to play it in the live simulation."));
+    const controls = el("div", "tp-controls");
+    const taskFilter = el("select", "tp-select");
+    taskFilter.setAttribute("aria-label", "Show runs of task");
+    const metricSwitch = el("div", "tp-segment");
+    metricSwitch.setAttribute("role", "group");
+    metricSwitch.setAttribute("aria-label", "Metric");
+    const rewardButton = el("button", "active", "Reward");
+    const lossButton = el("button", "", "Value loss");
+    for (const button of [rewardButton, lossButton]) button.type = "button";
+    metricSwitch.append(rewardButton, lossButton);
+    controls.append(taskFilter, metricSwitch);
+    head.append(titleBox, controls);
+
+    // Start a run on the home GPU (the quick cart-pole learns in about a minute).
+    const start = el("form", "tp-start");
+    const startTask = el("select", "tp-select");
+    startTask.setAttribute("aria-label", "Task to train");
+    for (const task of LOCAL_TASKS) startTask.append(new Option(deps.taskName(task.id), task.id));
+    const startIterations = el("input", "tp-number");
+    startIterations.type = "number";
+    startIterations.min = "1";
+    startIterations.max = "2000";
+    startIterations.setAttribute("aria-label", "Iterations");
+    const startEnvs = el("select", "tp-select");
+    startEnvs.setAttribute("aria-label", "Parallel environments");
+    const startButton = el("button", "apply-button", "Train on this PC");
+    startButton.type = "submit";
+    const startHint = el("span", "tp-hint");
+    const label = (text: string, input: HTMLElement) => { const wrapper = el("label", "", text); wrapper.append(input); return wrapper; };
+    start.append(label("Task", startTask), label("Iterations", startIterations), label("Parallel envs", startEnvs), startButton, startHint);
+
+    const body = el("div", "tp-body");
+    const runList = el("div", "tp-runs");
+    runList.setAttribute("role", "group");
+    runList.setAttribute("aria-label", "Training runs");
+    const chartWrap = el("div", "tp-chart");
+    const chart = svg("svg", { viewBox: "0 0 760 292", role: "img" });
+    const tooltip = el("div", "tp-tooltip");
+    tooltip.hidden = true;
+    const legend = el("div", "tp-legend");
+    const empty = el("p", "tp-empty");
+    chartWrap.append(chart, tooltip, empty, legend);
+    body.append(runList, chartWrap);
+
+    const tableBox = el("details", "tp-table");
+    tableBox.append(el("summary", "", "Checkpoints as a table"));
+    const table = el("table");
+    tableBox.append(table);
+    const message = el("p", "tp-message");
+    message.setAttribute("aria-live", "polite");
+
+    root.append(head, start, message, body, tableBox);
+
+    let local: Series[] = [];
+    let cloudJobs: CloudJobRef[] = [];
+    const cloudDetails = new Map<string, { series: Series; fetchedAt: number }>();
+    const checked = new Map<string, number>(); // series key -> color slot (follows the run, never its rank)
+    let metric: "reward" | "loss" = "reward";
+    let filter = "";
+    let initialised = false;
+    let lastActiveKey: string | null = null;
+    let timer: number | null = null;
+    let busyPlay = false;
+
+    function allSeries(): Series[] {
+        const cloud = cloudJobs.map((job) => cloudDetails.get(job.id)?.series ?? cloudStub(job));
+        return [...local, ...cloud].sort((a, b) => b.createdAt - a.createdAt);
+    }
+    function cloudStub(job: CloudJobRef): Series {
+        return { key: `cloud:${job.id}`, source: "cloud", id: job.id, name: job.name, task: job.task, status: job.phase,
+            live: !job.endedAt, createdAt: job.createdAt, totalIterations: null, points: [], checkpoints: [] };
+    }
+    function localSeries(run: LocalRun): Series {
+        const numbers = run.checkpoints.map(checkpointNumber).filter((value): value is number => value !== null);
+        const offset = numbers.length ? Math.min(...numbers) : 0;
+        const points = run.metrics.map((item) => ({ x: item.iteration, reward: item.reward_mean, loss: item.vf_error_after ?? null }));
+        const maxX = points.at(-1)?.x ?? 0;
+        const checkpoints = run.checkpoints
+            .map((name) => ({ name, n: checkpointNumber(name) }))
+            .filter((item): item is { name: string; n: number } => item.n !== null && item.name.endsWith(".pt"))
+            .map((item) => ({ x: Math.min(Math.max(1, item.n - offset + 1), Math.max(1, maxX)), name: item.name, id: `${run.id}/${item.name}`, playable: true }))
+            .sort((a, b) => a.x - b.x);
+        const stamp = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(run.id);
+        const createdAt = run.status.started_at ? run.status.started_at * 1000
+            : stamp ? new Date(+stamp[1], +stamp[2] - 1, +stamp[3], +stamp[4], +stamp[5], +stamp[6]).getTime() : 0;
+        const status = run.status.status ?? "unknown";
+        return { key: `local:${run.id}`, source: "local", id: run.id, name: run.config.name || run.id, task: run.config.isaac_task || "state",
+            status, live: LIVE.has(status), createdAt, totalIterations: run.config.iterations ?? null, points, checkpoints };
+    }
+
+    async function refreshLocal(): Promise<void> {
+        try {
+            const result = await deps.request<{ runs: LocalRun[] }>("/runs?engine=isaaclab");
+            local = result.runs.filter((run) => run.config.engine === "isaaclab").map(localSeries);
+            const active = local.find((series) => series.live);
+            if (active && active.key !== lastActiveKey) {
+                // A new run started (here or elsewhere): show it and its task.
+                lastActiveKey = active.key;
+                filter = active.task;
+                check(active.key);
+            }
+            if (!initialised) {
+                initialised = true;
+                const current = deps.currentTask();
+                const candidates = allSeries();
+                if (!filter) filter = candidates.some((series) => series.task === current) ? current : "";
+                const first = candidates.find((series) => !filter || series.task === filter);
+                if (first && !checked.size) check(first.key);
+            }
+            render();
+        } catch (error) {
+            message.textContent = error instanceof Error ? `Local runs unavailable: ${error.message}` : "Local runs unavailable.";
+        } finally {
+            schedule();
+        }
+    }
+    function schedule(): void {
+        if (timer !== null) window.clearTimeout(timer);
+        const live = allSeries().some((series) => series.live && checked.has(series.key));
+        timer = window.setTimeout(() => {
+            if (deps.isVisible() && document.visibilityState === "visible") void refreshLocal().then(refreshCloudChecked);
+            else schedule();
+        }, live ? 2500 : 15000);
+    }
+    async function refreshCloudChecked(): Promise<void> {
+        const now = Date.now();
+        for (const job of cloudJobs) {
+            if (!checked.has(`cloud:${job.id}`)) continue;
+            const cached = cloudDetails.get(job.id);
+            if (cached && (job.endedAt ? true : now - cached.fetchedAt < 9000)) continue;
+            try {
+                const detail = await deps.cloudJob(job.id);
+                const points = (detail.live?.metrics ?? []).map((item) => ({ x: item.iteration, reward: item.reward_mean, loss: null }));
+                const names = new Set([...(detail.live?.checkpoints ?? []), ...(detail.saved ?? []).map((item) => item.name)]);
+                const maxX = points.at(-1)?.x ?? 1;
+                const checkpoints = [...names]
+                    .map((name) => ({ name, n: checkpointNumber(name) }))
+                    .filter((item): item is { name: string; n: number } => item.n !== null)
+                    .map((item) => ({ x: Math.min(Math.max(1, item.n + 1), maxX), name: item.name, id: `${job.id}/${item.name}`, playable: false }))
+                    .sort((a, b) => a.x - b.x);
+                cloudDetails.set(job.id, { fetchedAt: now, series: { ...cloudStub(job), points, checkpoints } });
+            } catch { /* keep the stub; the cloud panel shows the error */ }
+        }
+        render();
+    }
+
+    function check(key: string): void {
+        if (checked.has(key)) return;
+        const used = new Set(checked.values());
+        const slot = [0, 1, 2, 3].find((index) => !used.has(index));
+        if (slot === undefined) {
+            message.textContent = `At most ${MAX_COMPARE} runs can be compared at once — untick one first.`;
+            return;
+        }
+        checked.set(key, slot);
+        if (key.startsWith("cloud:")) void refreshCloudChecked();
+    }
+
+    function renderFilter(series: Series[]): void {
+        const tasks = [...new Set(series.map((item) => item.task))];
+        const value = filter;
+        taskFilter.replaceChildren(new Option("All tasks", ""), ...tasks.map((task) => new Option(deps.taskName(task), task)));
+        taskFilter.value = tasks.includes(value) ? value : "";
+    }
+
+    function renderRuns(series: Series[]): void {
+        runList.replaceChildren();
+        const visible = series.filter((item) => !filter || item.task === filter).slice(0, 30);
+        if (!visible.length) runList.append(el("p", "tp-empty", "No training runs for this task yet."));
+        for (const item of visible) {
+            const row = el("label", "tp-run");
+            const box = el("input");
+            box.type = "checkbox";
+            box.checked = checked.has(item.key);
+            box.addEventListener("change", () => {
+                if (box.checked) check(item.key); else checked.delete(item.key);
+                message.textContent = "";
+                render();
+            });
+            const key = el("span", "tp-key");
+            const slot = checked.get(item.key);
+            if (slot !== undefined) key.style.background = COLORS[slot];
+            const text = el("span", "tp-run-text");
+            const name = el("span", "tp-run-name", item.name);
+            const last = item.points.at(-1);
+            const where = item.source === "local" ? "This PC" : "RunPod";
+            const progress = item.live
+                ? `● ${item.status} · it ${last?.x ?? 0}${item.totalIterations ? `/${item.totalIterations}` : ""}`
+                : `${item.status}${last ? ` · ${last.x} it · reward ${formatValue(last.reward)}` : ""}`;
+            text.append(name, el("span", `tp-run-meta${item.live ? " live" : ""}`, `${where} · ${filter ? "" : `${deps.taskName(item.task)} · `}${progress}`));
+            row.append(box, key, text);
+            if (item.live && item.source === "local") {
+                const stop = el("button", "tp-stop", "Stop");
+                stop.type = "button";
+                stop.dataset.tip = "Cancel this training run (checkpoints so far are kept)";
+                stop.addEventListener("click", (event) => {
+                    event.preventDefault();
+                    if (!confirm(`Cancel training "${item.name}"? Checkpoints saved so far are kept.`)) return;
+                    void deps.request(`/runs/${encodeURIComponent(item.id)}/cancel`, { method: "POST" })
+                        .then(() => refreshLocal())
+                        .catch((error: unknown) => { message.textContent = error instanceof Error ? error.message : "Could not cancel."; });
+                });
+                row.append(stop);
+            }
+            runList.append(row);
+        }
+    }
+
+    function valueOf(point: Point): number | null {
+        return metric === "reward" ? point.reward : point.loss;
+    }
+    function valueAt(item: Series, x: number): number | null {
+        let best: Point | null = null;
+        for (const point of item.points) if (point.x <= x) best = point; else break;
+        return best ? valueOf(best) : null;
+    }
+
+    function renderChart(series: Series[]): void {
+        chart.replaceChildren();
+        tooltip.hidden = true;
+        const shown = series.filter((item) => checked.has(item.key));
+        const values = shown.flatMap((item) => item.points.map(valueOf).filter((value): value is number => value !== null && Number.isFinite(value)));
+        chart.setAttribute("aria-label", `${metric === "reward" ? "Mean reward" : "Value loss"} per iteration for ${shown.map((item) => item.name).join(", ") || "no run"}`);
+        if (!shown.length || !values.length) {
+            empty.hidden = false;
+            empty.textContent = !shown.length ? "Tick a run on the left to see its curve."
+                : shown.some((item) => item.live) ? "Waiting for the first training iteration… (the trainer needs about 25 s to start)"
+                : metric === "loss" && shown.every((item) => item.source === "cloud") ? "Cloud jobs report reward only." : "No iterations recorded.";
+            legend.replaceChildren();
+            return;
+        }
+        empty.hidden = true;
+        const W = 760, H = 292, left = 52, right = 18, top = 14, bottom = 44;
+        const width = W - left - right, height = H - top - bottom;
+        const maxX = Math.max(2, ...shown.map((item) => Math.max(item.points.at(-1)?.x ?? 1, item.totalIterations && item.live ? item.totalIterations : 0)));
+        let minY = Math.min(...values), maxY = Math.max(...values);
+        const pad = (maxY - minY || Math.abs(maxY) || 1) * 0.08;
+        minY -= pad; maxY += pad;
+        const sx = (x: number) => left + (x / maxX) * width;
+        const sy = (y: number) => top + (1 - (y - minY) / (maxY - minY)) * height;
+
+        const grid = svg("g", { class: "tp-grid" });
+        for (const tick of niceTicks(minY, maxY)) {
+            grid.append(svg("line", { x1: left, x2: left + width, y1: sy(tick), y2: sy(tick) }));
+            const text = svg("text", { x: left - 8, y: sy(tick) + 4, "text-anchor": "end" });
+            text.textContent = formatValue(tick);
+            grid.append(text);
+        }
+        for (const tick of niceTicks(0, maxX).filter((value) => Number.isInteger(value))) {
+            const text = svg("text", { x: sx(tick), y: top + height + 18, "text-anchor": "middle" });
+            text.textContent = String(tick);
+            grid.append(text);
+        }
+        const axisLabel = svg("text", { x: left + width / 2, y: H - 6, "text-anchor": "middle", class: "tp-axis-label" });
+        axisLabel.textContent = "iteration";
+        grid.append(axisLabel);
+        if (minY < 0 && maxY > 0) grid.append(svg("line", { x1: left, x2: left + width, y1: sy(0), y2: sy(0), class: "tp-zero" }));
+        chart.append(grid);
+
+        // Crosshair layer below the marks, so checkpoint dots stay clickable.
+        const hair = svg("line", { y1: top, y2: top + height, class: "tp-hair", visibility: "hidden" });
+        const hit = svg("rect", { x: left, y: top, width, height, fill: "transparent" });
+        chart.append(hit, hair);
+
+        for (const item of shown) {
+            const color = COLORS[checked.get(item.key)!];
+            const points = item.points.filter((point) => valueOf(point) !== null);
+            if (points.length) {
+                const path = points.map((point, index) => `${index ? "L" : "M"}${sx(point.x).toFixed(1)},${sy(valueOf(point)!).toFixed(1)}`).join("");
+                chart.append(svg("path", { d: path, fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+                if (item.live) {
+                    const end = points.at(-1)!;
+                    chart.append(svg("circle", { cx: sx(end.x), cy: sy(valueOf(end)!), r: 4, fill: color, class: "tp-pulse" }));
+                }
+            }
+            for (const checkpoint of item.checkpoints) {
+                const value = valueAt(item, checkpoint.x);
+                if (value === null) continue;
+                const playing = deps.playingCheckpoint() === checkpoint.id;
+                const group = svg("g", { class: `tp-ckpt${checkpoint.playable ? " playable" : ""}${playing ? " playing" : ""}` });
+                const cx = sx(checkpoint.x), cy = sy(value);
+                group.append(svg("circle", { cx, cy, r: 12, fill: "transparent" }));
+                group.append(svg("circle", { cx, cy, r: playing ? 6.5 : 4.5, fill: checkpoint.playable ? color : "#121216", stroke: playing ? "#f4f4f5" : checkpoint.playable ? "#121216" : color, "stroke-width": 2 }));
+                if (playing) {
+                    const tag = svg("text", { x: cx, y: cy - 12, "text-anchor": "middle", class: "tp-playing" });
+                    tag.textContent = "▶ playing";
+                    group.append(tag);
+                }
+                const describe = `${item.name} · ${checkpoint.name} · iteration ${checkpoint.x} · ${metric} ${formatValue(value)}`;
+                const tipText = checkpoint.playable ? `${describe}\nClick to play it in the live simulation` : `${describe}\nSaved on RunPod — playing cloud checkpoints in the simulation comes next`;
+                group.setAttribute("aria-label", tipText.replace("\n", " — "));
+                group.addEventListener("pointerenter", () => showTip(cx, cy, [{ color, value, name: `${checkpoint.name} (iteration ${checkpoint.x})` }], checkpoint.playable ? "Click to play in the simulation" : "Cloud checkpoint · playback not available yet"));
+                group.addEventListener("pointerleave", () => { tooltip.hidden = true; });
+                if (checkpoint.playable) {
+                    group.setAttribute("tabindex", "0");
+                    group.setAttribute("role", "button");
+                    group.addEventListener("click", () => void play(item, checkpoint));
+                    group.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void play(item, checkpoint); } });
+                }
+                chart.append(group);
+            }
+        }
+
+        const onMove = (event: PointerEvent) => {
+            const box = chart.getBoundingClientRect();
+            const px = ((event.clientX - box.left) / box.width) * W;
+            if (px < left || px > left + width) { hair.setAttribute("visibility", "hidden"); tooltip.hidden = true; return; }
+            const x = Math.max(1, Math.min(maxX, Math.round(((px - left) / width) * maxX)));
+            hair.setAttribute("x1", String(sx(x)));
+            hair.setAttribute("x2", String(sx(x)));
+            hair.setAttribute("visibility", "visible");
+            const rows = shown.map((item) => ({ color: COLORS[checked.get(item.key)!], value: valueAt(item, x), name: item.name }));
+            showTip(sx(x), top + 8, rows, `iteration ${x}`);
+        };
+        hit.addEventListener("pointermove", onMove);
+        hit.addEventListener("pointerleave", () => { hair.setAttribute("visibility", "hidden"); tooltip.hidden = true; });
+
+        legend.replaceChildren();
+        if (shown.length >= 2) {
+            for (const item of shown) {
+                const entry = el("span", "tp-legend-item");
+                const key = el("span", "tp-line-key");
+                key.style.background = COLORS[checked.get(item.key)!];
+                entry.append(key, document.createTextNode(item.name));
+                legend.append(entry);
+            }
+        }
+
+        function showTip(x: number, y: number, rows: { color: string; value: number | null; name: string }[], caption: string): void {
+            tooltip.replaceChildren();
+            for (const row of rows) {
+                const line = el("div", "tp-tip-row");
+                const key = el("span", "tp-line-key");
+                key.style.background = row.color;
+                line.append(key, el("strong", "", row.value === null ? "–" : formatValue(row.value)), el("span", "", row.name));
+                tooltip.append(line);
+            }
+            tooltip.append(el("div", "tp-tip-caption", caption));
+            tooltip.hidden = false;
+            const box = chart.getBoundingClientRect();
+            const scale = box.width / W;
+            const tipWidth = tooltip.offsetWidth;
+            let leftPx = x * scale + 12;
+            if (leftPx + tipWidth > box.width) leftPx = x * scale - tipWidth - 12;
+            tooltip.style.left = `${Math.max(0, leftPx)}px`;
+            tooltip.style.top = `${Math.max(0, y * scale - 6)}px`;
+        }
+    }
+
+    function renderTable(series: Series[]): void {
+        table.replaceChildren();
+        const shown = series.filter((item) => checked.has(item.key) && item.checkpoints.length);
+        const header = el("tr");
+        for (const text of ["Run", "Checkpoint", "Iteration", metric === "reward" ? "Reward" : "Value loss", ""]) header.append(el("th", "", text));
+        table.append(header);
+        for (const item of shown) {
+            for (const checkpoint of item.checkpoints) {
+                const row = el("tr");
+                const value = valueAt(item, checkpoint.x);
+                row.append(el("td", "", item.name), el("td", "", checkpoint.name), el("td", "", String(checkpoint.x)), el("td", "", value === null ? "–" : formatValue(value)));
+                const cell = el("td");
+                if (checkpoint.playable) {
+                    const button = el("button", "secondary-button", deps.playingCheckpoint() === checkpoint.id ? "Playing" : "Play");
+                    button.type = "button";
+                    button.addEventListener("click", () => void play(item, checkpoint));
+                    cell.append(button);
+                } else cell.textContent = "cloud";
+                row.append(cell);
+                table.append(row);
+            }
+        }
+    }
+
+    function render(): void {
+        const series = allSeries();
+        renderFilter(series);
+        renderRuns(series);
+        renderChart(series);
+        renderTable(series);
+    }
+
+    async function play(item: Series, checkpoint: Checkpoint): Promise<void> {
+        if (busyPlay) return;
+        busyPlay = true;
+        message.textContent = `Loading ${checkpoint.name} of "${item.name}" into the live simulation…`;
+        try {
+            await deps.play(item.task, checkpoint.id);
+            message.textContent = deps.playingCheckpoint() === checkpoint.id
+                ? `Playing ${checkpoint.name} (iteration ${checkpoint.x}) of "${item.name}" in the live simulation.`
+                : `Could not start ${checkpoint.name} — see the simulation status above.`;
+        } catch (error) {
+            message.textContent = error instanceof Error ? error.message : "Could not play this checkpoint.";
+        } finally {
+            busyPlay = false;
+            render();
+        }
+    }
+
+    function syncStartDefaults(): void {
+        const task = LOCAL_TASKS.find((item) => item.id === startTask.value) ?? LOCAL_TASKS[0];
+        startIterations.value = String(task.iterations);
+        const choices = task.id === "cartpole" ? ENV_CHOICES : ENV_CHOICES.filter((value) => value <= 512);
+        startEnvs.replaceChildren(...choices.map((value) => new Option(String(value), String(value))));
+        startEnvs.value = String(task.envs);
+        startHint.textContent = task.id === "cartpole"
+            ? "Learns to balance in about a minute, including ~25 s trainer start."
+            : "Robot tasks need much longer (tens of minutes to hours) for a clear result.";
+    }
+    startTask.addEventListener("change", syncStartDefaults);
+    const currentTrainable = LOCAL_TASKS.find((item) => item.id === deps.currentTask());
+    startTask.value = currentTrainable?.id ?? "cartpole";
+    syncStartDefaults();
+    start.addEventListener("submit", (event) => {
+        event.preventDefault();
+        startButton.disabled = true;
+        message.textContent = "Starting the trainer on this PC…";
+        void deps.request<{ id: string }>("/start", {
+            method: "POST",
+            body: JSON.stringify({
+                engine: "isaaclab", isaac_task: startTask.value, iterations: Number(startIterations.value) || 60,
+                num_envs: Number(startEnvs.value), name: `${deps.taskName(startTask.value).split(" · ")[0]} ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
+                seed: Math.floor(Math.random() * 100000),
+            }),
+        }).then((run) => {
+            message.textContent = "Training started — the curve appears after the first iteration.";
+            filter = startTask.value;
+            lastActiveKey = `local:${run.id}`;
+            if (checked.size >= MAX_COMPARE) checked.delete(checked.keys().next().value!); // drop the oldest comparison
+            check(lastActiveKey);
+            return refreshLocal();
+        }).catch((error: unknown) => {
+            message.textContent = error instanceof Error ? error.message : "Could not start training.";
+        }).finally(() => { startButton.disabled = false; });
+    });
+
+    taskFilter.addEventListener("change", () => {
+        filter = taskFilter.value;
+        for (const item of allSeries()) if (filter && item.task !== filter) checked.delete(item.key);
+        render();
+    });
+    for (const [button, value] of [[rewardButton, "reward"], [lossButton, "loss"]] as const) {
+        button.addEventListener("click", () => {
+            metric = value;
+            rewardButton.classList.toggle("active", value === "reward");
+            lossButton.classList.toggle("active", value === "loss");
+            rewardButton.setAttribute("aria-pressed", String(value === "reward"));
+            lossButton.setAttribute("aria-pressed", String(value === "loss"));
+            render();
+        });
+    }
+
+    void refreshLocal();
+    return {
+        element: root,
+        setCloudJobs(jobs: CloudJobRef[]): void {
+            cloudJobs = jobs;
+            void refreshCloudChecked();
+        },
+        refresh(): void { void refreshLocal(); },
+    };
+}

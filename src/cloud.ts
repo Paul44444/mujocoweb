@@ -86,19 +86,23 @@ function estimate(job: Job, live: Live | null): string {
     return remaining > untilLimit ? `${duration(untilLimit)} (time limit)` : duration(remaining);
 }
 
-export function initCloud(button: HTMLButtonElement): void {
+export async function cloudJobDetail(id: string): Promise<{ live: Live | null; saved?: { name: string; size: number }[] }> {
+    return api(`job?id=${encodeURIComponent(id)}`);
+}
+
+export function initCloud(button: HTMLButtonElement, progress?: { element: HTMLElement; setCloudJobs(jobs: Job[]): void }): void {
     // The panel sits permanently below the live simulation; without that spot it floats.
     const dock = document.querySelector<HTMLElement>("#cloudDock");
     const panel = el(dock ? "section" : "aside", dock ? "cloud-panel docked" : "training-panel cloud-panel");
     panel.id = "cloudPanel";
     panel.hidden = !dock;
-    panel.setAttribute("aria-label", "Cloud GPU training");
+    panel.setAttribute("aria-label", "Training");
     (dock ?? document.body).append(panel);
 
     const header = el("div", "training-panel-header");
     const heading = el("div");
-    const eyebrow = el("span", "panel-eyebrow", "RunPod · rented GPU");
-    heading.append(eyebrow, el("strong", "", "Cloud GPU training"));
+    const eyebrow = el("span", "panel-eyebrow", "This PC · RunPod cloud GPUs");
+    heading.append(eyebrow, el("strong", "", "Training"));
     const headerActions = el("div", "cloud-header-actions");
     const roleBadge = el("span", "cloud-role");
     const signInButton = el("button", "secondary-button", "Owner sign-in");
@@ -174,7 +178,9 @@ export function initCloud(button: HTMLButtonElement): void {
     const detail = el("section", "cloud-detail");
     detail.hidden = true;
 
-    panel.append(header, signInForm, signInStatus, budget, intro, form, message, jobsHeading, jobsTable, detail);
+    const cloudHeading = el("div", "cloud-section-title cloud-part-title");
+    cloudHeading.append(el("strong", "", "Train on a rented RunPod GPU"));
+    panel.append(header, signInForm, signInStatus, ...(progress ? [progress.element] : []), cloudHeading, budget, intro, form, message, jobsHeading, jobsTable, detail);
 
     let overview: Overview | null = null;
     let selected: string | null = null;
@@ -436,6 +442,7 @@ export function initCloud(button: HTMLButtonElement): void {
     async function refreshOverview(): Promise<void> {
         try {
             overview = await api<Overview>("overview");
+            progress?.setCloudJobs(overview.jobs);
             if (overview.role !== "owner" && token()) localStorage.removeItem(TOKEN_KEY);
             renderBudget(overview);
             if (!busy) renderForm(overview);
@@ -580,7 +587,7 @@ export function initCloud(button: HTMLButtonElement): void {
         // Collapsible like the task board; collapsed it shows only its header and stops polling.
         const toggle = el("button", "task-board-toggle");
         toggle.type = "button";
-        toggle.dataset.tip = "Collapse or expand the cloud panel";
+        toggle.dataset.tip = "Collapse or expand the training panel";
         headerActions.append(toggle);
         let visible = false;
         let collapsed = localStorage.getItem("mjw-cloud-collapsed") === "1";
