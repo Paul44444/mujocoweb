@@ -185,7 +185,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     const searchStatus = el("div", "tp-search-status");
     searchStatus.setAttribute("aria-live", "polite");
     const runColumn = el("div", "tp-side");
-    runColumn.append(searchForm, pinBar, searchStatus, runList);
+    runColumn.append(searchForm, searchStatus, runList);
     const chartWrap = el("div", "tp-chart");
     const chart = svg("svg", { viewBox: "0 0 760 292", role: "img" });
     let chartWidth = 760;
@@ -234,7 +234,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         if (view) detailTimer = window.setTimeout(() => void loadDetail(), 250);
     }
     chartWrap.append(zoomBar, chart, tooltip, empty, legend);
-    body.append(runColumn, chartWrap);
+    body.append(runColumn, pinBar, chartWrap);
 
     const tableBox = el("details", "tp-table");
     tableBox.append(el("summary", "", "Checkpoints as a table"));
@@ -623,10 +623,13 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         searchPin.setAttribute("aria-label", searchPin.dataset.tip);
         searchClear.hidden = !typed && !activeQuery;
         pinBar.hidden = !pinned.length;
-        pinBar.replaceChildren(...pinned.map((query) => {
-            const chip = el("span", `tp-pin${query === activeQuery ? " active" : ""}`);
-            const run = el("button", "tp-pin-run", query);
+        body.classList.toggle("with-pins", pinned.length > 0);
+        pinBar.replaceChildren(el("div", "tp-pins-title", "Saved searches"), ...pinned.map((query) => {
+            const chip = el("div", `tp-pin${query === activeQuery ? " active" : ""}`);
+            const run = el("button", "tp-pin-run");
             run.type = "button";
+            run.innerHTML = icon("pin");
+            run.append(el("span", "", query));
             run.setAttribute("aria-pressed", String(query === activeQuery));
             run.dataset.tip = query === activeQuery ? `${query} — click to show all runs again` : query;
             run.addEventListener("click", () => {

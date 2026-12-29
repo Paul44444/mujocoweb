@@ -3122,15 +3122,24 @@ body.panel-open {
 .tp-search button:hover, .tp-search button:focus-visible { color: #f4f4f5; background: #27272a; outline: none; }
 .tp-search svg { width: 16px; height: 16px; }
 .tp-search .tp-search-pin.active { color: #a3e635; }
-.tp-pins { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Saved searches: a fixed column of buttons between the run list and the chart. */
+.tp-body.with-pins { grid-template-columns: minmax(220px, 290px) minmax(140px, 180px) minmax(0, 1fr); }
+.tp-pins { display: grid; gap: 6px; align-content: start; }
 .tp-pins[hidden] { display: none; }
-.tp-pin { display: inline-flex; max-width: 100%; border: 1px solid #3f3f46; border-radius: 999px; background: #18181b; overflow: hidden; }
-.tp-pin button { padding: 4px 4px 4px 10px; border: 0; background: transparent; color: #d4d4d8; font: inherit; font-size: .76rem; cursor: pointer; }
-.tp-pin .tp-pin-run { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tp-pin .tp-pin-remove { flex: none; padding: 4px 9px 4px 5px; color: #a1a1aa; }
-.tp-pin button:hover, .tp-pin button:focus-visible { background: #27272a; color: #fff; outline: none; }
-.tp-pin.active { border-color: #76b900; background: #1c2a0c; }
-.tp-pin.active .tp-pin-run { color: #d9f99d; }
+.tp-pins-title { padding: 2px 0; font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: #a1a1aa; }
+.tp-pin { position: relative; min-width: 0; }
+.tp-pin-run { display: flex; align-items: flex-start; gap: 8px; width: 100%; min-height: 40px; padding: 10px 24px 10px 10px; border: 1px solid #3f3f46; border-radius: 8px; background: #27272a; color: #f4f4f5; font: inherit; font-size: .8rem; line-height: 1.35; text-align: left; cursor: pointer; }
+.tp-pin-run span { min-width: 0; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.tp-pin-run svg { flex: none; width: 14px; height: 14px; margin-top: 2px; color: #a1a1aa; }
+.tp-pin-run:hover, .tp-pin-run:focus-visible { background: #323238; border-color: #71717a; outline: none; }
+.tp-pin.active .tp-pin-run { border-color: #76b900; background: #24340f; box-shadow: inset 3px 0 0 #76b900; }
+.tp-pin.active .tp-pin-run svg { color: #a3e635; }
+/* Removing is a side matter: the cross shows on hover or focus, and always on touch screens. */
+.tp-pin-remove { position: absolute; top: 3px; right: 3px; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #a1a1aa; font: inherit; font-size: .7rem; cursor: pointer; opacity: 0; }
+.tp-pin:hover .tp-pin-remove, .tp-pin:focus-within .tp-pin-remove { opacity: 1; }
+.tp-pin-remove:hover, .tp-pin-remove:focus-visible { background: #3f3f46; color: #fff; outline: none; }
+@media (hover: none) { .tp-pin-remove { opacity: 1; } }
+@media (max-width: 760px) { .tp-body.with-pins { grid-template-columns: minmax(0, 1fr); } }
 .tp-search-status { display: grid; gap: 2px; font-size: .76rem; line-height: 1.4; color: #a1a1aa; }
 .tp-search-status:empty { display: none; }
 .tp-search-status strong { color: #e4e4e7; }
