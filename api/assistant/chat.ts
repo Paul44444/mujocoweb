@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { HttpError, ask, blockedLocally, checkSafe, claimRequest, engineOf, readBody, resolveModel, sendError, text } from "../_assistant.js";
+import { searchRuns } from "../_runsearch.js";
 
 const INSTRUCTIONS =
     "You are the concise engineering assistant inside a robotics simulation website. " +
@@ -15,6 +16,7 @@ const MAX_FILE_CHARS = 20_000;
 export default async function handler(req: VercelRequest, res: VercelResponse) {
     try {
         const body = readBody(req);
+        if (body.mode === "runs") return await searchRuns(req, res, body);
         const model = resolveModel(body.model);
         const prompt = text(body.prompt, "prompt", 1, 4_000);
         const engine = engineOf(body.engine);

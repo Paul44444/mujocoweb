@@ -22,6 +22,13 @@ type LocalRun = {
     manual_checkpoints?: string[];
 };
 
+/** Short record of any run on the home PC, also of those too old for the run list. */
+type IndexedRun = {
+    id: string; name: string; task: string; status: string; started_at: number | null; finished_at: number | null;
+    iteration: number; iterations: number | null; num_envs: number | null; reward: number | null; best_reward: number | null;
+    value_loss: number | null; checkpoints: number; resumed: boolean; demonstrations: number | null;
+};
+
 export type TrainingProgressDeps = {
     request<T>(path: string, init?: RequestInit): Promise<T>;
     cloudJob(id: string, range?: Range): Promise<CloudDetail>;
@@ -148,6 +155,29 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     const runList = el("div", "tp-runs");
     runList.setAttribute("role", "group");
     runList.setAttribute("aria-label", "Training runs");
+    // AI search: Claude picks the runs that fit a request in plain words.
+    const searchForm = el("form", "tp-search");
+    searchForm.setAttribute("role", "search");
+    const searchButton = el("button", "tp-search-go");
+    searchButton.type = "submit";
+    searchButton.innerHTML = icon("search");
+    searchButton.dataset.tip = "AI search: describe in your own words which runs you want to see, in any language. For example “only cart-pole runs from today and yesterday” or “the three best runs on RunPod”.";
+    searchButton.setAttribute("aria-label", "Search runs with AI");
+    const searchInput = el("input");
+    searchInput.type = "text";
+    searchInput.maxLength = 1000;
+    searchInput.placeholder = "AI search …";
+    searchInput.setAttribute("aria-label", "AI search: describe which runs to show");
+    const searchClear = el("button", "tp-search-clear", "✕");
+    searchClear.type = "button";
+    searchClear.hidden = true;
+    searchClear.dataset.tip = "Show all runs again";
+    searchClear.setAttribute("aria-label", "Clear the search");
+    searchForm.append(searchButton, searchInput, searchClear);
+    const searchStatus = el("div", "tp-search-status");
+    searchStatus.setAttribute("aria-live", "polite");
+    const runColumn = el("div", "tp-side");
+    runColumn.append(searchForm, searchStatus, runList);
     const chartWrap = el("div", "tp-chart");
     const chart = svg("svg", { viewBox: "0 0 760 292", role: "img" });
     let chartWidth = 760;
@@ -196,7 +226,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         if (view) detailTimer = window.setTimeout(() => void loadDetail(), 250);
     }
     chartWrap.append(zoomBar, chart, tooltip, empty, legend);
-    body.append(runList, chartWrap);
+    body.append(runColumn, chartWrap);
 
     const tableBox = el("details", "tp-table");
     tableBox.append(el("summary", "", "Checkpoints as a table"));
@@ -246,6 +276,9 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     const checked = new Map<string, number>(); // series key -> color slot (follows the run, never its rank)
     let metric: "reward" | "loss" = "reward";
     let filter = "";
+    let hits: Set<string> | null = null; // result of the AI search; null = no search
+    let searchRound = 0;
+    const found = new Map<string, Series>(); // older local runs a search brought up
     let initialised = false;
     let lastActiveKey: string | null = null;
     let timer: number | null = null;
@@ -256,7 +289,8 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             const cached = cloudDetails.get(job.id)?.series;
             return cached ? { ...cloudStub(job), points: cached.points, checkpoints: cached.checkpoints } : cloudStub(job);
         });
-        return [...local, ...remote]
+        const listed = new Set(local.map((item) => item.key));
+        return [...local, ...[...found.values()].filter((item) => !listed.has(item.key)), ...remote]
             .map((item) => (extraPoints.has(item.key) ? { ...item, points: merge(item.points, extraPoints.get(item.key)!) } : item))
             .sort((a, b) => b.createdAt - a.createdAt);
     }
@@ -292,7 +326,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             if (active && active.key !== lastActiveKey) {
                 // A new run started (here or elsewhere): show it and its task.
                 lastActiveKey = active.key;
-                filter = active.task;
+                showRun(active.key, active.task);
                 check(active.key);
             }
             if (!initialised) {
@@ -488,9 +522,13 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
 
     function renderRuns(series: Series[]): void {
         runList.replaceChildren();
-        const visible = series.filter((item) => !filter || item.task === filter).slice(0, 30);
-        if (!visible.length) runList.append(el("p", "tp-empty", "No training runs for this task yet."));
-        for (const item of visible) {
+        const inTask = series.filter((item) => !filter || item.task === filter);
+        const visible = hits ? inTask.filter((item) => hits!.has(item.key)) : inTask.slice(0, 30);
+        if (!visible.length) runList.append(el("p", "tp-empty", hits ? "No run fits this search." : "No training runs for this task yet."));
+        // Runs from before the search stay in the chart, so they must stay untickable.
+        const others = hits ? series.filter((item) => checked.has(item.key) && !visible.includes(item)) : [];
+        for (const item of [...visible, ...others]) {
+            if (item === others[0]) runList.append(el("p", "tp-runs-heading", "Also in the chart"));
             const row = el("label", "tp-run");
             const box = el("input");
             box.type = "checkbox";
@@ -549,6 +587,80 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             runList.append(row);
         }
     }
+
+    /** Make sure a run that just started is in the list, whatever is filtered. */
+    function showRun(key: string, task: string): void {
+        if (hits) { hits.add(key); if (filter && filter !== task) filter = ""; } else filter = task;
+    }
+    function clearSearch(): void {
+        searchRound += 1;
+        hits = null;
+        searchInput.value = "";
+        searchClear.hidden = true;
+        searchStatus.replaceChildren();
+        for (const key of found.keys()) if (!checked.has(key)) found.delete(key);
+        render();
+    }
+    async function searchRuns(query: string): Promise<void> {
+        const round = ++searchRound;
+        const since = Date.now();
+        searchClear.hidden = false;
+        const wait = (count: number | null) => searchStatus.replaceChildren(waitMeter({ title: "AI search",
+            reason: count === null ? "Collecting all runs, including the older ones." : `Claude Opus is going through ${count} runs.`,
+            since, seconds: expected("search:runs", 6) }));
+        wait(null);
+        try {
+            let offline = false;
+            const index = await deps.request<{ runs: IndexedRun[] }>("/runs/index").then((result) => result.runs, () => { offline = true; return null; });
+            if (round !== searchRound) return;
+            const time = (ms: number | null) => ms ? new Date(ms).toLocaleString("en-GB", { weekday: "short", year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : undefined;
+            const minutes = (from: number | null, to: number | null) => from && to ? Math.round((to - from) / 6000) / 10 : undefined;
+            const newestFirst = [
+                ...(index ?? []).map((run) => {
+                    const startedAt = run.started_at ? run.started_at * 1000 : null;
+                    return { key: `local:${run.id}`, at: startedAt ?? 0, record: {
+                        name: run.name, task: run.task, task_name: deps.taskName(run.task), where: "this PC", status: run.status, started: time(startedAt),
+                        minutes: minutes(startedAt, run.finished_at ? run.finished_at * 1000 : null), iterations_done: run.iteration, iterations_planned: run.iterations ?? undefined,
+                        parallel_envs: run.num_envs ?? undefined, last_reward: run.reward ?? undefined, best_reward: run.best_reward ?? undefined, value_loss: run.value_loss ?? undefined,
+                        checkpoints: run.checkpoints, continued_from_checkpoint: run.resumed || undefined, demonstrations: run.demonstrations || undefined } };
+                }),
+                ...cloudJobs.map((job) => ({ key: `cloud:${job.id}`, at: job.createdAt, record: {
+                    name: job.name, task: job.task, task_name: deps.taskName(job.task), where: `RunPod ${job.gpu}`, status: job.phase, started: time(job.createdAt),
+                    minutes: minutes(job.createdAt, job.endedAt), iterations_done: job.iteration, iterations_planned: job.iterations,
+                    parallel_envs: job.numEnvs, last_reward: job.reward ?? undefined, cost_dollars: Math.round(job.cost * 1000) / 1000 } })),
+            ].sort((a, b) => b.at - a.at);
+            if (!newestFirst.length) throw new Error(offline ? "The home PC cannot be reached and there are no RunPod runs to search." : "There are no runs to search yet.");
+            wait(newestFirst.length);
+            const response = await fetch("/api/assistant/chat", { method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ mode: "runs", query, now: time(Date.now()), runs: newestFirst.map((item) => item.record) }) });
+            const result = await response.json().catch(() => ({})) as { matches?: number[]; note?: string; detail?: string };
+            if (!response.ok || !result.matches) throw new Error(result.detail ?? `The AI search failed (${response.status}).`);
+            if (round !== searchRound) return;
+            const keys = result.matches.map((n) => newestFirst[n].key);
+            // Runs too old for the normal list are fetched with their curves.
+            const have = new Set(allSeries().map((item) => item.key));
+            await Promise.allSettled(keys.filter((key) => !have.has(key)).map(async (key) => {
+                found.set(key, localSeries(await deps.request<LocalRun>(`/runs/${encodeURIComponent(key.slice("local:".length))}`)));
+            }));
+            if (round !== searchRound) return;
+            learnDuration("search:runs", (Date.now() - since) / 1000);
+            hits = new Set(keys);
+            filter = "";
+            searchStatus.replaceChildren(el("strong", "", `${keys.length} of ${newestFirst.length} runs`), el("span", "", result.note ?? ""));
+            if (offline) searchStatus.append(el("span", "", "The home PC cannot be reached, so only RunPod runs were searched."));
+            render();
+        } catch (error) {
+            if (round !== searchRound) return;
+            searchStatus.replaceChildren(el("span", "tp-search-error", error instanceof Error ? error.message : "The AI search failed."));
+        }
+    }
+    searchForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const query = searchInput.value.trim();
+        if (query) void searchRuns(query); else if (hits) clearSearch(); else searchInput.focus();
+    });
+    searchClear.addEventListener("click", () => { clearSearch(); searchInput.focus(); });
+    searchInput.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); clearSearch(); } });
 
     function valueOf(point: Point): number | null {
         return metric === "reward" ? point.reward : point.loss;
@@ -1046,7 +1158,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     }, 5000);
 
     function follow(key: string, task: string): void {
-        filter = task;
+        showRun(key, task);
         lastActiveKey = key;
         if (checked.size >= MAX_COMPARE) checked.delete(checked.keys().next().value!); // drop the oldest comparison
         check(key);
@@ -1133,7 +1245,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 setDefaultIterations();
             }
             syncStartDefaults();
-            if (engine !== "isaaclab" || filter === task) return;
+            if (engine !== "isaaclab" || filter === task || hits) return; // a search result stays as it is
             filter = task;
             view = null;
             for (const item of allSeries()) if (item.task !== task) checked.delete(item.key);
