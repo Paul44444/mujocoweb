@@ -178,7 +178,11 @@ export async function ask(model: ModelInfo, options: AskOptions): Promise<{ text
     } catch (error) {
         if (!(error instanceof ClaudeUnavailable)) throw error;
         console.error(`Claude unavailable: ${error.message}`);
-        if (!process.env.OPENAI_API_KEY) throw new HttpError(503, `${model.label} is not available right now.`);
+        if (!process.env.OPENAI_API_KEY) {
+            const reason = /credit/.test(error.message) ? "the website's Anthropic credit is used up. It works again as soon as the owner tops it up"
+                : /API key|API_KEY/.test(error.message) ? "the website's Anthropic key is missing or no longer valid" : "Claude cannot be reached";
+            throw new HttpError(503, `${model.label} cannot answer: ${reason}.`);
+        }
         return {
             text: await askOpenAI(options),
             model: OPENAI_FALLBACK,
