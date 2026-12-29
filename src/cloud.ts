@@ -10,6 +10,7 @@ type Job = {
     gpu: string; costPerHr: number; createdAt: number; endedAt: number | null;
     phase: string; iteration: number; reward: number | null; note: string | null; cost: number;
     hardDeadline: number; session: string | null;
+    seed?: number | null; resume?: string | null; demoIds?: string[]; bcEpochs?: number;
 };
 /** A rented GPU that stays on for one training after another. */
 type Session = {
@@ -33,6 +34,13 @@ type Live = {
     metrics: Metric[]; checkpoints: string[];
     gpu: { name?: string; util?: number; memory_used_mb?: number; memory_total_mb?: number; temperature?: number };
     log_tail: string[];
+};
+
+/** Learning from demonstrations before PPO: loss per epoch, test in the simulation, influence during PPO. */
+export type Imitation = {
+    bc_metrics?: { epoch: number; loss: number }[];
+    bc_validation?: { ee_rmse_m?: number; lifted?: boolean; steps?: number; demo_steps?: number };
+    demo_ppo?: { variation_cm?: number; bc_loss?: number | null; critic_warmup?: boolean };
 };
 
 /** The run a queued training is waiting for (agent clock, seconds). */
@@ -99,7 +107,7 @@ function estimate(job: Job, live: Live | null): string {
     return remaining > untilLimit ? `${duration(untilLimit)} (time limit)` : duration(remaining);
 }
 
-export async function cloudJobDetail(id: string, range?: { from: number; to: number }): Promise<{ live: Live | null; saved?: { name: string; size: number; kept?: boolean }[]; metrics?: Metric[]; ahead?: Ahead | null }> {
+export async function cloudJobDetail(id: string, range?: { from: number; to: number }): Promise<{ live: Live | null; saved?: { name: string; size: number; kept?: boolean }[]; metrics?: Metric[]; ahead?: Ahead | null; imitation?: Imitation | null }> {
     return api(`job?id=${encodeURIComponent(id)}${range ? `&from=${range.from}&to=${range.to}` : ""}`);
 }
 
@@ -112,7 +120,7 @@ export type CloudAdapter = {
     costHint(gpu: string, minutes: number): string;
     rent(gpu: string): Promise<Session>;
     endSession(id: string): Promise<void>;
-    start(params: { task: string; session: string; iterations: number; numEnvs: number; maxMinutes: number; name: string; bundle?: unknown }): Promise<Job>;
+    start(params: { task: string; session: string; iterations: number; numEnvs: number; maxMinutes: number; name: string; seed?: number; bundle?: unknown }): Promise<Job>;
     cancel(id: string): Promise<void>;
     checkpoint(id: string): Promise<void>;
     refresh(): Promise<void>;

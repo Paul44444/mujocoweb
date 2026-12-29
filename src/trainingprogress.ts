@@ -3,20 +3,24 @@
 // checkpoints drawn on the curve. A local checkpoint plays in the live simulation
 // with one click.
 
+import { captureEvent } from "./analytics";
 import { icon } from "./icons";
 import { isaacTasks, onIsaacTasks } from "./isaactasks";
-import type { Ahead, CloudAdapter, CloudJob, CloudSession } from "./cloud";
+import type { Ahead, CloudAdapter, CloudJob, CloudSession, Imitation } from "./cloud";
 import { expected, learnDuration, waitMeter, type Wait } from "./waitmeter";
 
 type Metric = { iteration: number; reward_mean: number; vf_error_after?: number };
-type CloudLive = { metrics: Metric[]; checkpoints: string[]; phase?: string; started_at?: number; now?: number; manual_checkpoints?: string[] };
-type CloudDetail = { live: CloudLive | null; ahead?: Ahead | null; saved?: { name: string; kept?: boolean }[]; metrics?: Metric[] };
+type CloudLive = { status?: { error?: string; phase?: string; bc_epoch?: number; bc_epochs?: number; bc_loss?: number }; metrics: Metric[]; checkpoints: string[]; phase?: string; started_at?: number; now?: number; manual_checkpoints?: string[] };
+type CloudDetail = { live: CloudLive | null; ahead?: Ahead | null; saved?: { name: string; kept?: boolean }[]; metrics?: Metric[]; imitation?: Imitation | null };
 type Range = { from: number; to: number };
 
-type LocalRun = {
+type LocalRun = Imitation & {
     id: string;
-    status: { status?: string; iteration?: number; started_at?: number; error?: string };
-    config: { name?: string; engine?: string; isaac_task?: string; iterations?: number; num_envs?: number };
+    status: { status?: string; iteration?: number; started_at?: number; error?: string | null; phase?: string; bc_epoch?: number; bc_epochs?: number; bc_loss?: number };
+    config: {
+        name?: string; engine?: string; isaac_task?: string; iterations?: number; num_envs?: number; seed?: number;
+        trajectories?: number; horizon?: number; resume_checkpoint?: string | null; demo_ids?: string[]; bc_epochs?: number;
+    };
     metrics: { iteration: number; reward_mean: number; vf_error_after?: number }[];
     checkpoints: string[];
     manual_checkpoints?: string[];
@@ -29,7 +33,13 @@ type IndexedRun = {
     value_loss: number | null; checkpoints: number; resumed: boolean; demonstrations: number | null;
 };
 
+type DemoRecord = { id: string; name: string; steps: number; duration: number; task?: string };
+/** A run whose checkpoints can be trained further. */
+type ResumeRun = { value: string; name: string; checkpoints: string[]; demonstrations: number; startedAt: number };
+
 export type TrainingProgressDeps = {
+    user(): string;
+    demos(): Promise<DemoRecord[]>;
     request<T>(path: string, init?: RequestInit): Promise<T>;
     cloudJob(id: string, range?: Range): Promise<CloudDetail>;
     currentTask(): string;
@@ -41,11 +51,16 @@ export type TrainingProgressDeps = {
 
 type Point = { x: number; reward: number; loss: number | null };
 type Checkpoint = { x: number; name: string; id: string; manual: boolean };
+/** How a run was started and what it reports besides its curve. */
+type Info = {
+    envs?: number; seed?: number | null; trajectories?: number; horizon?: number; resume?: string | null; demos: number; bcEpochs: number;
+    error?: string | null; imitating?: { epoch: number; epochs: number } | null; imitation?: Imitation | null;
+};
 type Series = {
     key: string; source: "local" | "cloud"; id: string; name: string; task: string;
     status: string; live: boolean; createdAt: number; totalIterations: number | null;
     points: Point[]; checkpoints: Checkpoint[];
-    where: string; canStop: boolean;
+    where: string; canStop: boolean; info: Info;
 };
 
 // Categorical slots 1–4, dark steps (validated on the panel surface #121216).
@@ -54,6 +69,10 @@ const MAX_COMPARE = COLORS.length;
 const PINS_KEY = "mujocoweb-run-searches";
 const LIVE = new Set(["starting", "training", "paused", "booting", "isaac", "behavior_cloning"]);
 const trainableTasks = () => isaacTasks().filter((task) => task.trainable);
+// The one task outside Isaac Lab: fine-tuning a copy of the reference hand policy. It runs on the home PC only.
+const MUJOCO = { id: "mujoco", name: "MuJoCo · Relocate (DAPG hand)", iterations: 10, envs: 256 };
+const startableTasks = () => [...trainableTasks(), MUJOCO];
+const BC_CHECKPOINT = "model_bc.pt";
 const ENV_CHOICES = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -102,8 +121,11 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     metricSwitch.setAttribute("aria-label", "Metric");
     const rewardButton = el("button", "active", "Reward");
     const lossButton = el("button", "", "Value loss");
-    for (const button of [rewardButton, lossButton]) button.type = "button";
-    metricSwitch.append(rewardButton, lossButton);
+    const imitationButton = el("button", "", "Imitation loss");
+    imitationButton.hidden = true;
+    imitationButton.dataset.tip = "How well the policy copies the demonstrations before reinforcement learning starts, per epoch (logarithmic scale)";
+    for (const button of [rewardButton, lossButton, imitationButton]) button.type = "button";
+    metricSwitch.append(rewardButton, lossButton, imitationButton);
     controls.append(taskFilter, metricSwitch);
     head.append(titleBox, controls);
 
@@ -113,14 +135,13 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     startTask.setAttribute("aria-label", "Task to train");
     function fillTasks(): void {
         const keep = startTask.value;
-        startTask.replaceChildren(...trainableTasks().map((task) => new Option(task.name, task.id)));
-        if (keep && trainableTasks().some((task) => task.id === keep)) startTask.value = keep;
+        startTask.replaceChildren(...startableTasks().map((task) => new Option(task.name, task.id)));
+        if (keep && startableTasks().some((task) => task.id === keep)) startTask.value = keep;
     }
     fillTasks();
     const startIterations = el("input", "tp-number");
     startIterations.type = "number";
     startIterations.min = "1";
-    startIterations.max = "2000";
     startIterations.setAttribute("aria-label", "Iterations");
     const startEnvs = el("select", "tp-select");
     startEnvs.setAttribute("aria-label", "Parallel environments");
@@ -150,7 +171,46 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     const minutesLabel = label("Time limit (min)", startMinutes);
     const whereBox = el("div", "tp-field");
     whereBox.append(el("span", "", "Where"), startTarget);
-    start.append(label("Task", startTask), whereBox, label("Iterations", startIterations), label("Parallel envs", startEnvs), minutesLabel, startButton, startHint);
+    const iterationsLabel = label("Iterations", startIterations);
+    const envsLabel = label("Parallel envs", startEnvs);
+    // Continue an earlier run: first the run, then one of its checkpoints.
+    const resumeSelect = el("select", "tp-select tp-resume-run");
+    resumeSelect.setAttribute("aria-label", "Start from an earlier run");
+    const resumeCheckpoint = el("select", "tp-select");
+    resumeCheckpoint.setAttribute("aria-label", "Checkpoint to continue");
+    const resumeLabel = label("Start from", resumeSelect);
+    const checkpointLabel = label("Checkpoint", resumeCheckpoint);
+    checkpointLabel.hidden = true;
+    const numberField = (value: string, min: number, name: string) => {
+        const input = el("input", "tp-number");
+        input.type = "number";
+        input.min = String(min);
+        input.step = "1";
+        input.value = value;
+        input.setAttribute("aria-label", name);
+        return input;
+    };
+    const startTrajectories = numberField("3", 1, "Trajectories per iteration");
+    const startHorizon = numberField("200", 20, "Steps per trajectory");
+    const trajectoriesLabel = label("Trajectories", startTrajectories);
+    const horizonLabel = label("Horizon", startHorizon);
+    const more = el("details", "tp-more");
+    more.append(el("summary", "", "More options: name, seed, demonstrations"));
+    const startName = el("input", "tp-text");
+    startName.type = "text";
+    startName.maxLength = 48;
+    startName.placeholder = "Automatic name";
+    const startSeed = numberField("", 0, "Seed");
+    startSeed.placeholder = "Random";
+    startSeed.dataset.tip = "The same seed repeats the same random numbers, which makes runs comparable. Empty: a new one each time.";
+    const startBcEpochs = numberField("200", 1, "Imitation epochs");
+    startBcEpochs.max = "2000";
+    const bcLabel = label("Imitation epochs", startBcEpochs);
+    const demoBox = el("fieldset", "tp-demos");
+    const moreRow = el("div", "tp-more-row");
+    moreRow.append(label("Name", startName), label("Seed", startSeed), demoBox, bcLabel);
+    more.append(moreRow);
+    start.append(label("Task", startTask), resumeLabel, checkpointLabel, whereBox, iterationsLabel, envsLabel, trajectoriesLabel, horizonLabel, minutesLabel, startButton, startHint, more);
 
     const body = el("div", "tp-body");
     const runList = el("div", "tp-runs");
@@ -233,7 +293,8 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         if (detailTimer !== null) window.clearTimeout(detailTimer);
         if (view) detailTimer = window.setTimeout(() => void loadDetail(), 250);
     }
-    chartWrap.append(zoomBar, chart, tooltip, empty, legend);
+    const facts = el("div", "tp-facts");
+    chartWrap.append(zoomBar, chart, tooltip, empty, legend, facts);
     body.append(runColumn, pinBar, chartWrap);
 
     const tableBox = el("details", "tp-table");
@@ -252,10 +313,11 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     waits.hidden = true;
     root.append(head, start, units, waits, message, body, tableBox);
 
+    const taskName = (task: string) => (task === MUJOCO.id ? MUJOCO.name : deps.taskName(task));
     let local: Series[] = [];
     let cloudJobs: CloudJob[] = [];
     let cloud: CloudAdapter | null = null;
-    const cloudDetails = new Map<string, { series: Series; fetchedAt: number; live?: CloudLive | null; ahead?: Ahead | null }>();
+    const cloudDetails = new Map<string, { series: Series; fetchedAt: number; live?: CloudLive | null; ahead?: Ahead | null; imitation?: Imitation | null }>();
     // Long runs arrive thinned out; what was loaded for a zoomed part is kept here and merged in.
     const extraPoints = new Map<string, Point[]>();
     const toPoints = (metrics: Metric[]): Point[] => metrics.map((item) => ({ x: item.iteration, reward: item.reward_mean, loss: item.vf_error_after ?? null }));
@@ -282,7 +344,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         renderChart(allSeries());
     }
     const checked = new Map<string, number>(); // series key -> color slot (follows the run, never its rank)
-    let metric: "reward" | "loss" = "reward";
+    let metric: "reward" | "loss" | "imitation" = "reward";
     let filter = "";
     let hits: Set<string> | null = null; // result of the AI search; null = no search
     let searchRound = 0;
@@ -310,9 +372,14 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             .map((item) => (extraPoints.has(item.key) ? { ...item, points: merge(item.points, extraPoints.get(item.key)!) } : item))
             .sort((a, b) => b.createdAt - a.createdAt);
     }
+    function imitatingOf(status?: { phase?: string; bc_epoch?: number; bc_epochs?: number }): Info["imitating"] {
+        return status?.phase === "behavior_cloning" ? { epoch: status.bc_epoch ?? 0, epochs: status.bc_epochs ?? 0 } : null;
+    }
     function cloudStub(job: CloudJob): Series {
         return { key: `cloud:${job.id}`, source: "cloud", id: job.id, name: job.name, task: job.task, status: job.phase === "queued" ? "waiting for the GPU" : job.phase,
             live: !job.endedAt, createdAt: job.createdAt, totalIterations: job.iterations, points: [], checkpoints: [],
+            info: { envs: job.numEnvs, seed: job.seed, resume: job.resume, demos: job.demoIds?.length ?? 0, bcEpochs: job.bcEpochs ?? 0,
+                error: job.note, imitation: cloudDetails.get(job.id)?.imitation, imitating: imitatingOf(cloudDetails.get(job.id)?.live?.status) },
             where: `RunPod · ${job.gpu} · ${job.cost < 0.01 ? "<0.01" : job.cost.toFixed(2)} $`, canStop: !job.endedAt };
     }
     function localSeries(run: LocalRun): Series {
@@ -322,22 +389,27 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         const maxX = points.at(-1)?.x ?? 0;
         const checkpoints = run.checkpoints
             .map((name) => ({ name, n: checkpointNumber(name) }))
-            .filter((item): item is { name: string; n: number } => item.n !== null && item.name.endsWith(".pt"))
+            .filter((item): item is { name: string; n: number } => item.n !== null)
             .map((item) => ({ x: Math.min(Math.max(1, item.n - offset + 1), Math.max(1, maxX)), name: item.name, id: `${run.id}/${item.name}`, manual: run.manual_checkpoints?.includes(item.name) ?? false }))
             .sort((a, b) => a.x - b.x);
+        // The policy right after imitating the demonstrations, before the first iteration.
+        if (run.checkpoints.includes(BC_CHECKPOINT)) checkpoints.unshift({ x: 0, name: BC_CHECKPOINT, id: `${run.id}/${BC_CHECKPOINT}`, manual: false });
         const stamp = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(run.id);
         const createdAt = run.status.started_at ? run.status.started_at * 1000
             : stamp ? new Date(+stamp[1], +stamp[2] - 1, +stamp[3], +stamp[4], +stamp[5], +stamp[6]).getTime() : 0;
         const status = run.status.status ?? "unknown";
-        return { key: `local:${run.id}`, source: "local", id: run.id, name: run.config.name || run.id, task: run.config.isaac_task || "state",
+        return { key: `local:${run.id}`, source: "local", id: run.id, name: run.config.name || run.id, task: (run.config.engine ?? "mujoco") === "mujoco" ? MUJOCO.id : run.config.isaac_task || "state",
             status, live: LIVE.has(status), createdAt, totalIterations: run.config.iterations ?? null, points, checkpoints,
+            info: { envs: run.config.num_envs, seed: run.config.seed, trajectories: run.config.trajectories, horizon: run.config.horizon, resume: run.config.resume_checkpoint,
+                demos: run.config.demo_ids?.length ?? 0, bcEpochs: run.config.bc_epochs ?? 0, error: run.status.error,
+                imitating: imitatingOf(run.status), imitation: { bc_metrics: run.bc_metrics, bc_validation: run.bc_validation, demo_ppo: run.demo_ppo } },
             where: "This PC", canStop: LIVE.has(status) };
     }
 
     async function refreshLocal(): Promise<void> {
         try {
-            const result = await deps.request<{ runs: LocalRun[] }>("/runs?engine=isaaclab");
-            local = result.runs.filter((run) => run.config.engine === "isaaclab").map(localSeries);
+            const result = await deps.request<{ runs: LocalRun[] }>("/runs");
+            local = result.runs.map(localSeries);
             const active = local.find((series) => series.live);
             if (active && active.key !== lastActiveKey) {
                 // A new run started (here or elsewhere): show it and its task.
@@ -382,12 +454,15 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 const maxX = points.at(-1)?.x ?? 1;
                 // Requested ones count once they are stored on the website.
                 const manual = new Set((detail.saved ?? []).filter((item) => item.kept).map((item) => item.name));
+                // A continued run counts its checkpoints on from the one it started with.
+                const begin = (job.resume && checkpointNumber(job.resume)) || 0;
                 const checkpoints = [...names]
                     .map((name) => ({ name, n: checkpointNumber(name) }))
                     .filter((item): item is { name: string; n: number } => item.n !== null)
-                    .map((item) => ({ x: Math.min(Math.max(1, item.n + 1), maxX), name: item.name, id: `cloud-${job.id}/${item.name}`, manual: manual.has(item.name) }))
+                    .map((item) => ({ x: Math.min(Math.max(1, item.n - begin + 1), maxX), name: item.name, id: `cloud-${job.id}/${item.name}`, manual: manual.has(item.name) }))
                     .sort((a, b) => a.x - b.x);
-                cloudDetails.set(job.id, { fetchedAt: now, live: detail.live, ahead: detail.ahead, series: { ...cloudStub(job), points, checkpoints } });
+                if (names.has(BC_CHECKPOINT)) checkpoints.unshift({ x: 0, name: BC_CHECKPOINT, id: `cloud-${job.id}/${BC_CHECKPOINT}`, manual: false });
+                cloudDetails.set(job.id, { fetchedAt: now, live: detail.live, ahead: detail.ahead, imitation: detail.imitation ?? cached?.imitation, series: { ...cloudStub(job), points, checkpoints } });
                 if (job.endedAt) cloudDetails.get(job.id)!.fetchedAt = Number.POSITIVE_INFINITY;
             } catch { /* keep the stub; the cloud panel shows the error */ }
         }
@@ -397,6 +472,8 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     const making = new Map<string, { since: number; before: Set<string> }>(); // runs asked for a checkpoint
     const stopping = new Map<string, number>(); // runs asked to stop, since when
     let playingWait: Wait | null = null;
+    const imitationSeen = new Map<string, { at: number; epoch: number }>();
+    let preparingWait: Wait | null = null; // a checkpoint is being fetched to be trained further
     const watched = new Map<string, { wait: Wait; seen: number }>();
     /** A time of the server or the rented GPU on this browser's clock. */
     const onThisClock = (time: number, serverNow: number) => Date.now() - Math.max(0, serverNow - time);
@@ -420,7 +497,17 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             return { title: `Stopping “${item.name}”`, reason: "Isaac Sim is shutting down; the checkpoints so far are kept.", since,
                 seconds: expected(`stop:${item.source}`, item.source === "cloud" ? 35 : 8), learn: `stop:${item.source}` };
         }
-        if (item.points.length) return null;
+        if (item.points.length || item.status === "paused") return null;
+        const imitating = item.info.imitating;
+        if (imitating?.epochs) {
+            // How fast the epochs go is measured from the first one seen here.
+            const first = imitationSeen.get(item.key) ?? { at: Date.now(), epoch: imitating.epoch };
+            imitationSeen.set(item.key, first);
+            const pace = imitating.epoch > first.epoch ? (Date.now() - first.at) / 1000 / (imitating.epoch - first.epoch) : 0.1;
+            return { title: `“${item.name}” is imitating the demonstrations`, since: first.at,
+                reason: `Epoch ${imitating.epoch} of ${imitating.epochs}. Reinforcement learning starts by itself afterwards.`,
+                seconds: Math.max(2, (Date.now() - first.at) / 1000 + (imitating.epochs - imitating.epoch) * pace) };
+        }
         const learn = `start:${item.source}:${item.task}`;
         const startup = expected(learn, 30);
         const starting = (from: number): Wait => ({ title: `Starting “${item.name}”`,
@@ -496,7 +583,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     }
     function renderWaits(series: Series[]): void {
         const now = Date.now();
-        const current: Wait[] = playingWait ? [playingWait] : [];
+        const current: Wait[] = [playingWait, preparingWait].filter((wait): wait is Wait => wait !== null);
         for (const item of series) {
             const checkpoint = checkpointWait(item);
             if (checkpoint) current.push(checkpoint);
@@ -532,7 +619,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     function renderFilter(series: Series[]): void {
         const tasks = [...new Set(series.map((item) => item.task))];
         const value = filter;
-        taskFilter.replaceChildren(new Option("All tasks", ""), ...tasks.map((task) => new Option(deps.taskName(task), task)));
+        taskFilter.replaceChildren(new Option("All tasks", ""), ...tasks.map((task) => new Option(taskName(task), task)));
         taskFilter.value = tasks.includes(value) ? value : "";
     }
 
@@ -564,10 +651,10 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             const progress = item.live
                 ? `● ${item.status} · it ${last?.x ?? 0}${item.totalIterations ? `/${item.totalIterations}` : ""}`
                 : `${item.status}${last ? ` · ${last.x} it · reward ${formatValue(last.reward)}` : ""}`;
-            text.append(name, el("span", `tp-run-meta${item.live ? " live" : ""}`, `${where} · ${filter ? "" : `${deps.taskName(item.task)} · `}${progress}`));
+            text.append(name, el("span", `tp-run-meta${item.live ? " live" : ""}`, `${where} · ${filter ? "" : `${taskName(item.task)} · `}${progress}`));
             row.append(box, key, text);
             const actions = el("span", "tp-run-actions");
-            if (item.canStop && !stopping.has(item.key) && item.points.length && item.status !== "paused") {
+            if (item.canStop && !stopping.has(item.key) && item.points.length && item.status !== "paused" && item.task !== MUJOCO.id) {
                 const save = el("button", "tp-make");
                 save.type = "button";
                 save.innerHTML = icon("checkpoint");
@@ -576,6 +663,22 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 save.dataset.tip = "Saves the policy as it is right now, without waiting for the next automatic checkpoint. Training simply continues. Checkpoints you make yourself are always kept and appear as a diamond on the curve.";
                 save.addEventListener("click", (event) => { event.preventDefault(); void makeCheckpoint(item); });
                 actions.append(save);
+            }
+            if (item.canStop && item.source === "local" && !stopping.has(item.key)) {
+                const paused = item.status === "paused";
+                const pause = el("button", "tp-make", paused ? "Continue" : "Pause");
+                pause.type = "button";
+                pause.disabled = switching.has(item.key);
+                pause.dataset.tip = paused ? "Continue exactly where the training was paused" : "Freeze the training as it is; it keeps its GPU memory. Continue picks it up exactly there.";
+                pause.addEventListener("click", (event) => { event.preventDefault(); void pauseOrContinue(item, paused); });
+                actions.append(pause);
+            }
+            if (!item.live && item.task !== MUJOCO.id && trainableTasks().some((task) => task.id === item.task) && (item.source === "cloud" || item.checkpoints.length)) {
+                const further = el("button", "tp-make", "Train further");
+                further.type = "button";
+                further.dataset.tip = "Fills in the form above so that a new run continues with this run's newest checkpoint";
+                further.addEventListener("click", (event) => { event.preventDefault(); void trainFurther(item); });
+                actions.append(further);
             }
             if (item.canStop && !stopping.has(item.key)) {
                 const stop = el("button", "tp-stop", "Stop");
@@ -601,6 +704,22 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             }
             if (actions.childElementCount) text.append(actions);
             runList.append(row);
+        }
+    }
+
+    const switching = new Set<string>(); // runs being paused or continued
+    async function pauseOrContinue(item: Series, paused: boolean): Promise<void> {
+        switching.add(item.key);
+        message.textContent = "";
+        render();
+        try {
+            await deps.request(`/runs/${encodeURIComponent(item.id)}/${paused ? "continue" : "stop"}`, { method: "POST" });
+            message.textContent = paused ? `“${item.name}” continues.` : `“${item.name}” is paused. Continue picks it up exactly there; Stop ends it and keeps its checkpoints.`;
+        } catch (error) {
+            message.textContent = error instanceof Error ? error.message : `Could not ${paused ? "continue" : "pause"} the training.`;
+        } finally {
+            switching.delete(item.key);
+            await refreshLocal();
         }
     }
 
@@ -681,13 +800,13 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 ...(index ?? []).map((run) => {
                     const startedAt = run.started_at ? run.started_at * 1000 : null;
                     return { key: `local:${run.id}`, at: startedAt ?? 0, record: {
-                        name: run.name, task: run.task, task_name: deps.taskName(run.task), where: "this PC", status: run.status, started: time(startedAt),
+                        name: run.name, task: run.task, task_name: taskName(run.task), where: "this PC", status: run.status, started: time(startedAt),
                         minutes: minutes(startedAt, run.finished_at ? run.finished_at * 1000 : null), iterations_done: run.iteration, iterations_planned: run.iterations ?? undefined,
                         parallel_envs: run.num_envs ?? undefined, last_reward: run.reward ?? undefined, best_reward: run.best_reward ?? undefined, value_loss: run.value_loss ?? undefined,
                         checkpoints: run.checkpoints, continued_from_checkpoint: run.resumed || undefined, demonstrations: run.demonstrations || undefined } };
                 }),
                 ...cloudJobs.map((job) => ({ key: `cloud:${job.id}`, at: job.createdAt, record: {
-                    name: job.name, task: job.task, task_name: deps.taskName(job.task), where: `RunPod ${job.gpu}`, status: job.phase, started: time(job.createdAt),
+                    name: job.name, task: job.task, task_name: taskName(job.task), where: `RunPod ${job.gpu}`, status: job.phase, started: time(job.createdAt),
                     minutes: minutes(job.createdAt, job.endedAt), iterations_done: job.iteration, iterations_planned: job.iterations,
                     parallel_envs: job.numEnvs, last_reward: job.reward ?? undefined, cost_dollars: Math.round(job.cost * 1000) / 1000 } })),
             ].sort((a, b) => b.at - a.at);
@@ -741,7 +860,15 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     searchInput.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); clearSearch(); } });
 
     function valueOf(point: Point): number | null {
-        return metric === "reward" ? point.reward : point.loss;
+        return metric === "loss" ? point.loss : point.reward;
+    }
+    /** Imitation loss falls over several powers of ten, so it is drawn (and passed around here) as its logarithm. */
+    const show = (value: number) => (metric === "imitation" ? String(Number((10 ** value).toPrecision(2))) : formatValue(value));
+    const METRIC_NAME = { reward: "Reward", loss: "Value loss", imitation: "Imitation loss" };
+    function forMetric(item: Series): Series {
+        if (metric !== "imitation") return item;
+        return { ...item, checkpoints: [], totalIterations: item.info.bcEpochs || null, live: item.live && !!item.info.imitating,
+            points: (item.info.imitation?.bc_metrics ?? []).map((entry) => ({ x: entry.epoch, reward: Math.log10(Math.max(entry.loss, 1e-12)), loss: null })) };
     }
     function valueAt(item: Series, x: number): number | null {
         let best: Point | null = null;
@@ -753,7 +880,11 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         if (dragging) return; // never redraw under the pointer
         chart.replaceChildren();
         tooltip.hidden = true;
-        const shown = series.filter((item) => checked.has(item.key));
+        const imitated = series.some((item) => checked.has(item.key) && item.info.imitation?.bc_metrics?.length);
+        imitationButton.hidden = !imitated;
+        if (metric === "imitation" && !imitated) setMetric("reward");
+        const step = metric === "imitation" ? "epoch" : "iteration";
+        const shown = series.filter((item) => checked.has(item.key)).map(forMetric);
         // A live curve gets a little room to grow instead of the whole planned length.
         const lastX = Math.max(2, ...shown.map((item) => item.points.at(-1)?.x ?? 1));
         const planned = Math.max(lastX, ...shown.map((item) => (item.live && item.totalIterations) || 0));
@@ -762,7 +893,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         const minX = view?.from ?? fullRange.from, maxX = view?.to ?? fullRange.to;
         const inView = (point: { x: number }) => point.x >= minX && point.x <= maxX;
         const values = shown.flatMap((item) => (item.points.some(inView) ? item.points.filter(inView) : item.points).map(valueOf).filter((value): value is number => value !== null && Number.isFinite(value)));
-        chart.setAttribute("aria-label", `${metric === "reward" ? "Mean reward" : "Value loss"} per iteration for ${shown.map((item) => item.name).join(", ") || "no run"}`);
+        chart.setAttribute("aria-label", `${METRIC_NAME[metric]} per ${step} for ${shown.map((item) => item.name).join(", ") || "no run"}`);
         if (!shown.length || !values.length) {
             empty.hidden = false;
             empty.textContent = !shown.length ? "Tick a run on the left to see its curve."
@@ -782,7 +913,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         for (const button of [earlier, later, zoomOut, wholeRun]) button.disabled = view === null;
         earlier.disabled ||= minX <= fullRange.from;
         later.disabled ||= maxX >= fullRange.to;
-        zoomText.textContent = view ? `Iterations ${minX}–${maxX}` : "Drag across the chart to zoom";
+        zoomText.textContent = view ? `${step === "epoch" ? "Epochs" : "Iterations"} ${minX}–${maxX}` : "Drag across the chart to zoom";
         let minY = Math.min(...values), maxY = Math.max(...values);
         const pad = (maxY - minY || Math.abs(maxY) || 1) * 0.08;
         minY -= pad; maxY += pad;
@@ -794,7 +925,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         for (const tick of niceTicks(minY, maxY)) {
             grid.append(svg("line", { x1: left, x2: left + width, y1: sy(tick), y2: sy(tick) }));
             const text = svg("text", { x: left - 8, y: sy(tick) + 4, "text-anchor": "end" });
-            text.textContent = formatValue(tick);
+            text.textContent = show(tick);
             grid.append(text);
         }
         for (const tick of niceTicks(minX, maxX, Math.min(10, Math.max(4, Math.round(width / 120)))).filter((value) => Number.isInteger(value))) {
@@ -803,9 +934,9 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             grid.append(text);
         }
         const axisLabel = svg("text", { x: left + width / 2, y: H - 6, "text-anchor": "middle", class: "tp-axis-label" });
-        axisLabel.textContent = "iteration";
+        axisLabel.textContent = metric === "imitation" ? "epoch · logarithmic scale" : "iteration";
         grid.append(axisLabel);
-        if (minY < 0 && maxY > 0) grid.append(svg("line", { x1: left, x2: left + width, y1: sy(0), y2: sy(0), class: "tp-zero" }));
+        if (minY < 0 && maxY > 0 && metric !== "imitation") grid.append(svg("line", { x1: left, x2: left + width, y1: sy(0), y2: sy(0), class: "tp-zero" }));
         chart.append(grid);
 
         // Crosshair layer below the marks, so checkpoint dots stay clickable.
@@ -854,7 +985,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 const describe = `${item.name} · ${checkpoint.name}${checkpoint.manual ? " (made by you)" : ""} · iteration ${checkpoint.x} · ${metric} ${formatValue(value)}`;
                 const tipText = `${describe}\nClick to play it in the live simulation`;
                 group.setAttribute("aria-label", tipText.replace("\n", " — "));
-                group.addEventListener("pointerenter", () => showTip(cx, cy, [{ color, value, name: `${checkpoint.name} (iteration ${checkpoint.x}${checkpoint.manual ? ", made by you" : ""})` }], item.source === "cloud" ? "Click to fetch it from RunPod and play it in the simulation" : "Click to play in the simulation"));
+                group.addEventListener("pointerenter", () => showTip(cx, cy, [{ color, value, name: `${checkpoint.name} (iteration ${checkpoint.x}${checkpoint.manual ? ", made by you" : ""})` }], item.source === "cloud" ? "Click to fetch it from RunPod and play it in the simulation" : item.task === MUJOCO.id ? "Stored on the home PC" : "Click to play in the simulation"));
                 group.addEventListener("pointerleave", () => { tooltip.hidden = true; });
                 group.setAttribute("tabindex", "0");
                 group.setAttribute("role", "button");
@@ -893,12 +1024,12 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             hair.setAttribute("x1", String(sx(x)));
             hair.setAttribute("x2", String(sx(x)));
             hair.setAttribute("visibility", "visible");
-            let caption = `iteration ${x}`;
+            let caption = `${step} ${x}`;
             if (dragFrom !== null) {
                 selection.setAttribute("x", String(Math.min(dragFrom, px)));
                 selection.setAttribute("width", String(Math.abs(px - dragFrom)));
                 selection.setAttribute("visibility", "visible");
-                caption = `iterations ${Math.round(toX(Math.min(dragFrom, px)))}–${Math.round(toX(Math.max(dragFrom, px)))}`;
+                caption = `${step}s ${Math.round(toX(Math.min(dragFrom, px)))}–${Math.round(toX(Math.max(dragFrom, px)))}`;
             }
             showTip(sx(x), top + 8, shown.map((item) => ({ color: COLORS[checked.get(item.key)!], value: valueAt(item, x), name: item.name })), caption);
         });
@@ -921,7 +1052,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 const line = el("div", "tp-tip-row");
                 const key = el("span", "tp-line-key");
                 key.style.background = row.color;
-                line.append(key, el("strong", "", row.value === null ? "–" : formatValue(row.value)), el("span", "", row.name));
+                line.append(key, el("strong", "", row.value === null ? "–" : show(row.value)), el("span", "", row.name));
                 tooltip.append(line);
             }
             tooltip.append(el("div", "tp-tip-caption", caption));
@@ -940,18 +1071,25 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         table.replaceChildren();
         const shown = series.filter((item) => checked.has(item.key) && item.checkpoints.length);
         const header = el("tr");
-        for (const text of ["Run", "Checkpoint", "Iteration", metric === "reward" ? "Reward" : "Value loss", ""]) header.append(el("th", "", text));
+        for (const text of ["Run", "Checkpoint", "Iteration", metric === "loss" ? "Value loss" : "Reward", ""]) header.append(el("th", "", text));
         table.append(header);
         for (const item of shown) {
             for (const checkpoint of item.checkpoints) {
                 const row = el("tr");
-                const value = valueAt(item, checkpoint.x);
-                row.append(el("td", "", item.name), el("td", "", `${checkpoint.manual ? "◆ " : ""}${checkpoint.name}`), el("td", "", String(checkpoint.x)), el("td", "", value === null ? "–" : formatValue(value)));
+                const point = item.points.filter((entry) => entry.x <= checkpoint.x).at(-1);
+                const value = point ? (metric === "loss" ? point.loss : point.reward) : null;
+                row.append(el("td", "", item.name), el("td", "", `${checkpoint.manual ? "◆ " : ""}${checkpoint.name}${checkpoint.name === BC_CHECKPOINT ? " (imitation only)" : ""}`), el("td", "", String(checkpoint.x)), el("td", "", value === null ? "–" : formatValue(value)));
                 const cell = el("td");
                 const button = el("button", "secondary-button", deps.playingCheckpoint() === checkpoint.id ? "Playing" : "Play");
                 button.type = "button";
                 button.addEventListener("click", () => void play(item, checkpoint));
-                cell.append(button);
+                if (item.task !== MUJOCO.id) cell.append(button);
+                if (trainableTasks().some((task) => task.id === item.task)) {
+                    const further = el("button", "secondary-button", "Train further");
+                    further.type = "button";
+                    further.addEventListener("click", () => void trainFurther(item, checkpoint.name));
+                    cell.append(further);
+                }
                 row.append(cell);
                 table.append(row);
             }
@@ -965,10 +1103,39 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         renderRuns(series);
         renderChart(series);
         renderTable(series);
+        renderFacts(series);
+    }
+    /** For every run in the chart: numbers, settings, what it began with, and what went wrong. */
+    function renderFacts(series: Series[]): void {
+        facts.replaceChildren(...series.filter((item) => checked.has(item.key)).map((item) => {
+            const last = item.points.at(-1), info = item.info;
+            const box = el("div", "tp-fact");
+            const title = el("div", "tp-fact-title");
+            const key = el("span", "tp-line-key");
+            key.style.background = COLORS[checked.get(item.key)!];
+            title.append(key, el("strong", "", item.name), el("span", "", info.imitating ? "imitating demonstrations" : item.status));
+            const numbers = [`iteration ${last?.x ?? 0}${item.totalIterations ? ` of ${item.totalIterations}` : ""}`,
+                last && `reward ${formatValue(last.reward)}`, last?.loss != null && `value loss ${formatValue(last.loss)}`,
+                info.envs && `${info.envs} envs`, info.trajectories && `${info.trajectories} trajectories of ${info.horizon} steps`, info.seed != null && `seed ${info.seed}`];
+            box.append(title, el("div", "", numbers.filter(Boolean).join(" · ")));
+            if (info.resume) box.append(el("div", "", `Continues ${resumeText(info.resume, series)}`));
+            if (info.demos) box.append(el("div", "", `Began by imitating ${info.demos} demonstration${info.demos === 1 ? "" : "s"}${info.bcEpochs ? ` for ${info.bcEpochs} epochs` : ""}`));
+            const test = info.imitation?.bc_validation, guided = info.imitation?.demo_ppo;
+            if (test?.ee_rmse_m != null) box.append(el("div", "", `Imitation tested in the simulation: gripper ${(test.ee_rmse_m * 100).toFixed(2)} cm off the demonstration, lift ${test.lifted ? "successful" : "not yet successful"} (${test.steps} of ${test.demo_steps} steps)`));
+            if (guided?.variation_cm != null) box.append(el("div", "", `Guided by the demonstrations during PPO: ${guided.critic_warmup ? "value function warms up, policy still fixed" : "imitation stays active"} · object start varies by ±${guided.variation_cm.toFixed(2)} cm${guided.bc_loss != null ? ` · imitation loss ${guided.bc_loss.toFixed(5)}` : ""}`));
+            if (info.error) box.append(el("div", "tp-fact-error", info.error));
+            return box;
+        }));
+    }
+    function resumeText(id: string, series: Series[]): string {
+        const [run, name] = id.split("/");
+        const from = series.find((item) => item.id === run || `cloud-${item.id}` === run);
+        return `${name ?? "a checkpoint"} of “${from?.name ?? run.replace(/^\d{8}-\d{6}-|-[0-9a-f]{6}$/g, "")}”`;
     }
 
     async function play(item: Series, checkpoint: Checkpoint): Promise<void> {
         if (busyPlay) return;
+        if (item.task === MUJOCO.id) { message.textContent = `${checkpoint.name} is stored on the home PC. The live simulation cannot play MuJoCo checkpoints; it shows the reference policy.`; return; }
         busyPlay = true;
         message.textContent = "";
         const learn = deps.currentTask() === item.task ? "play:same" : "play:switch";
@@ -1039,7 +1206,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             items.push(button);
         };
         heading("This PC");
-        option("local", "RTX 3060 · free", true);
+        option("local", startTask.value === MUJOCO.id ? "Processor · free" : "RTX 3060 · free", true);
         heading("RunPod cloud GPU · rented per minute");
         if (!cloud) note("Loading the live GPU list…");
         else if (!cloud.configured) note("RunPod is not configured on this site.");
@@ -1062,9 +1229,11 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 if (showBusy) for (const item of busy) option(item.value, item.text, false);
             }
         }
-        targetList.replaceChildren(...items);
+        if (startTask.value === MUJOCO.id) {
+            targetList.replaceChildren(...items.slice(0, 2), el("div", "tp-picker-note", "The MuJoCo training is part of the home PC's setup; the RunPod image contains Isaac Lab only."));
+        } else targetList.replaceChildren(...items);
         const session = targetSession();
-        targetButton.textContent = renting ? `Renting ${renting}…` : session ? `RunPod · ${session.gpu} · ${sessionState(session)}` : "This PC · RTX 3060 (free)";
+        targetButton.textContent = renting ? `Renting ${renting}…` : startTask.value === MUJOCO.id ? "This PC · processor" : session ? `RunPod · ${session.gpu} · ${sessionState(session)}` : "This PC · RTX 3060 (free)";
     }
     let renting: string | null = null;
     async function rent(gpu: string, label: string): Promise<void> {
@@ -1085,7 +1254,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         }
     }
     function targetSession(): CloudSession | null {
-        if (!targetValue.startsWith("session:")) return null;
+        if (!targetValue.startsWith("session:") || startTask.value === MUJOCO.id) return null;
         return cloud?.sessions.find((item) => `session:${item.id}` === targetValue && !item.endedAt) ?? null;
     }
     function openTargets(): void {
@@ -1113,9 +1282,15 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     });
     function syncStartDefaults(): void {
         renderTargets();
-        const task = trainableTasks().find((item) => item.id === startTask.value) ?? trainableTasks()[0];
+        const task = startableTasks().find((item) => item.id === startTask.value) ?? startableTasks()[0];
         const session = targetSession();
+        const mujoco = task.id === MUJOCO.id;
         minutesLabel.hidden = session === null;
+        envsLabel.hidden = resumeLabel.hidden = mujoco;
+        trajectoriesLabel.hidden = horizonLabel.hidden = !mujoco;
+        checkpointLabel.hidden = mujoco || !resumeSelect.value;
+        iterationsLabel.firstChild!.textContent = resumeSelect.value && !mujoco ? "Additional iterations" : "Iterations";
+        renderDemos();
         startButton.disabled = untrainable !== null;
         if (untrainable) {
             startHint.textContent = untrainable;
@@ -1135,21 +1310,108 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 : `The rented ${session.gpu} is still starting (${sessionState(session)}). A training you start now waits and begins by itself.`;
         } else {
             startIterations.removeAttribute("max");
-            startHint.textContent = task.id === "cartpole"
+            startHint.textContent = mujoco ? "Fine-tunes a private copy of the reference hand policy with a few trajectories; the reference itself is never changed."
+                : task.id === "cartpole"
                 ? "Free on the home GPU. Learns to balance in about a minute, including ~25 s trainer start."
                 : "Free on the home GPU. Robot tasks need much longer (tens of minutes to hours) for a clear result.";
         }
     }
     function setDefaultIterations(): void {
-        const task = trainableTasks().find((item) => item.id === startTask.value) ?? trainableTasks()[0];
+        const task = startableTasks().find((item) => item.id === startTask.value) ?? startableTasks()[0];
         startIterations.value = String(task.iterations);
     }
-    startTask.addEventListener("change", () => { untrainable = null; setDefaultIterations(); syncStartDefaults(); });
+    startTask.addEventListener("change", () => { untrainable = null; setDefaultIterations(); void loadStartOptions(); syncStartDefaults(); });
+    let resumeRuns: ResumeRun[] = [];
+    let demos: DemoRecord[] = [];
+    let optionsRound = 0;
+    /** Earlier runs whose checkpoints fit the chosen task, and demonstrations recorded for it. */
+    async function loadStartOptions(keep = ""): Promise<void> {
+        const round = ++optionsRound, task = startTask.value;
+        type Resumable = { runs: { id: string; name: string; checkpoints: string[]; demonstrations: number; started_at: number | null }[]; tasks: string[] };
+        const [stored, recorded] = task === MUJOCO.id ? [null, []] : await Promise.all([
+            deps.request<Resumable>(`/resumable?isaac_task=${encodeURIComponent(task)}`).catch(() => null),
+            deps.demos().catch(() => [] as DemoRecord[]),
+        ]);
+        if (round !== optionsRound) return;
+        demos = recorded.filter((demo) => demo.task === task);
+        const fits = new Set(stored?.tasks ?? [task]);
+        resumeRuns = [
+            ...(stored?.runs ?? []).map((run) => ({ value: `local:${run.id}`, name: run.name, checkpoints: run.checkpoints, demonstrations: run.demonstrations, startedAt: (run.started_at ?? 0) * 1000 })),
+            ...cloudJobs.filter((job) => fits.has(job.task) && job.iteration > 0).map((job) => ({ value: `cloud:${job.id}`, name: job.name, checkpoints: [], demonstrations: job.demoIds?.length ?? 0, startedAt: job.createdAt })),
+        ].sort((a, b) => b.startedAt - a.startedAt);
+        const wanted = keep || resumeSelect.value;
+        const options = (source: string) => resumeRuns.filter((run) => run.value.startsWith(source)).map((run) =>
+            new Option(`${run.name} · ${new Date(run.startedAt).toLocaleDateString([], { day: "2-digit", month: "short" })}${run.demonstrations ? " · with demonstrations" : ""}`, run.value));
+        const groups = ([["This PC", "local:"], ["RunPod", "cloud:"]] as const).map(([name, source]) => {
+            const group = el("optgroup");
+            group.label = name;
+            group.append(...options(source));
+            return group;
+        }).filter((group) => group.childElementCount);
+        resumeSelect.replaceChildren(new Option("From scratch", ""), ...groups);
+        resumeSelect.value = resumeRuns.some((run) => run.value === wanted) ? wanted : "";
+        demoBox.replaceChildren(); // rebuilt for the new task
+        await loadResumeCheckpoints();
+    }
+    async function loadResumeCheckpoints(keep = resumeCheckpoint.value): Promise<void> {
+        const run = resumeRuns.find((item) => item.value === resumeSelect.value);
+        syncStartDefaults();
+        if (!run) { resumeCheckpoint.replaceChildren(); return; }
+        if (!run.checkpoints.length) {
+            resumeCheckpoint.replaceChildren(new Option("Loading…", ""));
+            try {
+                const detail = await deps.cloudJob(run.value.slice("cloud:".length));
+                const names = new Set([...(detail.saved ?? []).map((item) => item.name), ...(detail.live?.checkpoints ?? [])]);
+                run.checkpoints = [...names].sort((a, b) => (checkpointNumber(b) ?? -1) - (checkpointNumber(a) ?? -1));
+            } catch { /* shown as none below */ }
+            if (resumeSelect.value !== run.value) return;
+        }
+        resumeCheckpoint.replaceChildren(...(run.checkpoints.length
+            ? run.checkpoints.map((name, index) => new Option(name === BC_CHECKPOINT ? `${name} · imitation only` : index ? name : `${name} · newest`, name))
+            : [new Option("No checkpoint saved", "")]));
+        if (run.checkpoints.includes(keep)) resumeCheckpoint.value = keep;
+    }
+    resumeSelect.addEventListener("change", () => void loadResumeCheckpoints(""));
+    async function trainFurther(item: Series, checkpoint = ""): Promise<void> {
+        untrainable = null;
+        startTask.value = item.task;
+        setDefaultIterations();
+        await loadStartOptions(item.key);
+        if (resumeSelect.value !== item.key) { message.textContent = `“${item.name}” has no saved checkpoint to continue.`; return; }
+        if (checkpoint) await loadResumeCheckpoints(checkpoint);
+        message.textContent = `Ready to continue “${item.name}” from ${resumeCheckpoint.value}: choose where and how many additional iterations, then press Start training. It becomes a new run; the old one stays as it is.`;
+        start.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        startIterations.focus({ preventScroll: true });
+    }
+    const chosenDemos = () => [...demoBox.querySelectorAll<HTMLInputElement>("input:checked")].map((box) => box.value);
+    function renderDemos(): void {
+        const mujoco = startTask.value === MUJOCO.id;
+        const inherited = resumeRuns.find((run) => run.value === resumeSelect.value)?.demonstrations ?? 0;
+        demoBox.hidden = mujoco;
+        if (!demoBox.childElementCount) {
+            demoBox.append(el("legend", "", "Imitate demonstrations first"));
+            for (const demo of demos) {
+                const line = el("label", "tp-demo");
+                const box = el("input");
+                box.type = "checkbox";
+                box.value = demo.id;
+                box.addEventListener("change", renderDemos);
+                line.append(box, el("span", "", `${demo.name} · ${demo.steps} steps · ${demo.duration.toFixed(1)} s`));
+                demoBox.append(line);
+            }
+            demoBox.append(el("small", ""));
+        }
+        for (const box of demoBox.querySelectorAll<HTMLInputElement>("input")) { box.disabled = inherited > 0; if (inherited) box.checked = false; }
+        demoBox.lastElementChild!.textContent = inherited ? `This checkpoint brings its ${inherited} demonstration${inherited === 1 ? "" : "s"} along and does not repeat the imitation.`
+            : demos.length ? "Optional. The policy copies them before reinforcement learning starts." : `${deps.user()} has no demonstrations for this task. The record button above the simulation makes some.`;
+        bcLabel.hidden = mujoco || inherited > 0 || !chosenDemos().length;
+    }
     startMinutes.addEventListener("input", syncStartDefaults);
-    const currentTrainable = trainableTasks().find((item) => item.id === deps.currentTask());
+    const currentTrainable = startableTasks().find((item) => item.id === deps.currentTask());
     startTask.value = currentTrainable?.id ?? "cartpole";
     setDefaultIterations();
     syncStartDefaults();
+    void loadStartOptions();
 
     function minutesText(ms: number): string {
         const minutes = Math.max(0, Math.round(ms / 60000));
@@ -1242,7 +1504,14 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         check(key);
     }
     /** New or changed files of a task, so a rented GPU trains exactly what is on the home PC. */
-    async function taskBundle(task: string): Promise<unknown> {
+    async function taskBundle(task: string, from: { resume_checkpoint: string | null; demo_ids: string[]; bc_epochs: number }): Promise<unknown> {
+        if (from.resume_checkpoint || from.demo_ids.length) {
+            try {
+                return (await deps.request<{ bundle: unknown }>(`/tasks/${task}/bundle`, { method: "POST", body: JSON.stringify({ user: deps.user(), ...from }) })).bundle;
+            } catch (error) {
+                throw error instanceof TypeError ? new Error("The home PC, which holds the checkpoint and demonstrations, cannot be reached right now.") : error;
+            }
+        }
         try {
             return (await deps.request<{ bundle: unknown }>(`/tasks/${task}/bundle`)).bundle ?? undefined;
         } catch (error) {
@@ -1251,34 +1520,52 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             throw error;
         }
     }
+    async function begin(): Promise<void> {
+        const session = targetSession(), task = startTask.value, mujoco = task === MUJOCO.id;
+        const name = startName.value.trim() || `${taskName(task).split(" · ")[0]} ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+        const seed = startSeed.value === "" ? Math.floor(Math.random() * 100000) : Number(startSeed.value);
+        const from = { resume_checkpoint: null as string | null, demo_ids: mujoco ? [] : chosenDemos(), bc_epochs: Number(startBcEpochs.value) || 200 };
+        const run = mujoco ? undefined : resumeRuns.find((item) => item.value === resumeSelect.value);
+        if (run) {
+            const checkpoint = resumeCheckpoint.value;
+            if (!checkpoint) throw new Error(`“${run.name}” has no saved checkpoint to continue.`);
+            if (run.value.startsWith("cloud:")) {
+                const since = Date.now();
+                preparingWait = { title: `Fetching ${checkpoint} of “${run.name}”`, reason: "The home PC gets it from RunPod's storage and checks that it contains only a policy; then the training starts.", since, seconds: expected("play:fetch", 8) };
+                render();
+                const result = await deps.request<{ id: string; fetched: boolean }>("/cloud-checkpoints", { method: "POST", body: JSON.stringify({ job: run.value.slice("cloud:".length), name: checkpoint }) });
+                if (result.fetched) learnDuration("play:fetch", (Date.now() - since) / 1000);
+                from.resume_checkpoint = result.id;
+            } else from.resume_checkpoint = `${run.value.slice("local:".length)}/${checkpoint}`;
+        }
+        message.textContent = session === null ? "Starting the trainer on this PC…" : `Sending the training to the rented ${session.gpu}…`;
+        if (session === null) {
+            const started = await deps.request<{ id: string }>("/start", {
+                method: "POST",
+                body: JSON.stringify({ user: deps.user(), name, seed, iterations: Number(startIterations.value) || 60,
+                    ...(mujoco ? { engine: "mujoco", trajectories: Number(startTrajectories.value) || 3, horizon: Number(startHorizon.value) || 200 }
+                        : { engine: "isaaclab", isaac_task: task, num_envs: Number(startEnvs.value), ...from }) }),
+            });
+            follow(`local:${started.id}`, task);
+            await refreshLocal();
+        } else {
+            const bundle = await taskBundle(task, from);
+            const job = await cloud!.start({ task, session: session.id, iterations: Number(startIterations.value) || 50,
+                numEnvs: Number(startEnvs.value), maxMinutes: Number(startMinutes.value) || 15, name, seed, bundle });
+            follow(`cloud:${job.id}`, task);
+        }
+        captureEvent("training_started", { engine: mujoco ? "mujoco" : "isaaclab", target: session === null ? "local" : "runpod",
+            iterations: Number(startIterations.value), resumed: Boolean(from.resume_checkpoint), demonstrations: from.demo_ids.length });
+        message.textContent = "";
+        startName.value = "";
+    }
     start.addEventListener("submit", (event) => {
         event.preventDefault();
-        const session = targetSession();
-        const task = startTask.value;
-        const name = `${deps.taskName(task).split(" · ")[0]} ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+        if (startButton.disabled) return;
         startButton.disabled = true;
-        message.textContent = session === null ? "Starting the trainer on this PC…" : `Sending the training to the rented ${session.gpu}…`;
-        const started: Promise<void> = session === null
-            ? deps.request<{ id: string }>("/start", {
-                method: "POST",
-                body: JSON.stringify({
-                    engine: "isaaclab", isaac_task: task, iterations: Number(startIterations.value) || 60,
-                    num_envs: Number(startEnvs.value), name, seed: Math.floor(Math.random() * 100000),
-                }),
-            }).then((run) => {
-                message.textContent = "";
-                follow(`local:${run.id}`, task);
-                return refreshLocal();
-            })
-            : taskBundle(task).then((bundle) => cloud!.start({ task, session: session.id, iterations: Number(startIterations.value) || 50,
-                numEnvs: Number(startEnvs.value), maxMinutes: Number(startMinutes.value) || 15, name, bundle })).then((job) => {
-                message.textContent = "";
-                follow(`cloud:${job.id}`, task);
-                render();
-            });
-        void started.catch((error: unknown) => {
+        void begin().catch((error: unknown) => {
             message.textContent = error instanceof Error ? error.message : "Could not start training.";
-        }).finally(() => { startButton.disabled = untrainable !== null; });
+        }).finally(() => { preparingWait = null; startButton.disabled = untrainable !== null; render(); });
     });
 
     taskFilter.addEventListener("change", () => {
@@ -1287,16 +1574,16 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         for (const item of allSeries()) if (filter && item.task !== filter) checked.delete(item.key);
         render();
     });
-    for (const [button, value] of [[rewardButton, "reward"], [lossButton, "loss"]] as const) {
-        button.addEventListener("click", () => {
-            metric = value;
-            rewardButton.classList.toggle("active", value === "reward");
-            lossButton.classList.toggle("active", value === "loss");
-            rewardButton.setAttribute("aria-pressed", String(value === "reward"));
-            lossButton.setAttribute("aria-pressed", String(value === "loss"));
-            render();
-        });
+    const metricButtons = [[rewardButton, "reward"], [lossButton, "loss"], [imitationButton, "imitation"]] as const;
+    function setMetric(next: typeof metric): void {
+        if (next === "imitation" || metric === "imitation") view = null; // epochs and iterations are different axes
+        metric = next;
+        for (const [button, value] of metricButtons) {
+            button.classList.toggle("active", value === next);
+            button.setAttribute("aria-pressed", String(value === next));
+        }
     }
+    for (const [button, value] of metricButtons) button.addEventListener("click", () => { setMetric(value); render(); });
 
     onIsaacTasks(() => { fillTasks(); syncStartDefaults(); render(); });
     void refreshLocal();
@@ -1304,26 +1591,28 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         element: root,
         setCloud(adapter: CloudAdapter): void {
             cloud = adapter;
+            const known = cloudJobs.filter((job) => job.iteration > 0).length;
             cloudJobs = adapter.jobs;
+            if (cloudJobs.filter((job) => job.iteration > 0).length !== known) void loadStartOptions();
             clockSkew = adapter.sessions[0] ? Date.now() - adapter.sessions[0].now : clockSkew;
             syncStartDefaults();
             renderUnits();
             renderWaits(allSeries());
             void refreshCloudChecked();
         },
-        refresh(): void { void refreshLocal(); },
+        refresh(): void { void refreshLocal(); void loadStartOptions(resumeSelect.value); },
         setTask(engine: string, task: string): void {
             // Follows the task chosen in "Environments & tasks" / the simulation.
-            const trainable = engine === "isaaclab" && trainableTasks().some((item) => item.id === task);
-            untrainable = engine !== "isaaclab"
-                ? "MuJoCo tasks are trained in the Policy training panel (toolbar)."
-                : trainable ? null : `${deps.taskName(task)} is controlled by a script, not by learning, so there is nothing to train.`;
+            if (engine === "mujoco") task = MUJOCO.id;
+            const trainable = startableTasks().some((item) => item.id === task);
+            untrainable = trainable ? null : `${taskName(task)} is controlled by a script, not by learning, so there is nothing to train.`;
             if (trainable && startTask.value !== task) {
                 startTask.value = task;
                 setDefaultIterations();
+                void loadStartOptions();
             }
             syncStartDefaults();
-            if (engine !== "isaaclab" || filter === task || hits) return; // a search result stays as it is
+            if (filter === task || hits) return; // a search result stays as it is
             filter = task;
             view = null;
             for (const item of allSeries()) if (item.task !== task) checked.delete(item.key);

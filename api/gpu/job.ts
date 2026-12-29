@@ -1,6 +1,6 @@
 import { get, put } from "@vercel/blob";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { FINAL_PHASES, LIMITS, agent, dispatch, findJob, metricsPath, publicJob, readStore, savedCheckpoints, send, terminatePod, writeStore } from "../_gpu.js";
+import { FINAL_PHASES, LIMITS, agent, dispatch, findJob, imitationPath, metricsPath, publicJob, readStore, savedCheckpoints, send, terminatePod, writeStore } from "../_gpu.js";
 
 type AgentStatus = {
     phase: string; finished_at: number | null; reason: string | null; terminate_error?: string | null;
@@ -8,6 +8,7 @@ type AgentStatus = {
     status: { status?: string; iteration?: number; error?: string; phase?: string };
     metrics: { iteration: number; reward_mean: number; seconds: number; fps: number; vf_error_after?: number }[];
     checkpoints: string[]; gpu: Record<string, unknown>; log_tail: string[]; self_terminate?: boolean;
+    imitation?: unknown; // curve and results of learning from demonstrations
     uploaded?: string[]; uploads_left?: number; session?: { current: string | null; queue: string[] };
 };
 
@@ -76,6 +77,11 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
                 if (metrics.length) await put(metricsPath(job.id), JSON.stringify(metrics), { access: "private", addRandomSuffix: false, allowOverwrite: true, contentType: "application/json" });
             }
         }
-        return { job: publicJob(job), live, ahead, saved, metrics };
+        let imitation = live?.imitation ?? null;
+        if (!live && job.startsFrom?.demoIds.length) {
+            const stored = await get(imitationPath(job.id), { access: "private" }).catch(() => null);
+            if (stored && stored.statusCode === 200) imitation = JSON.parse(await new Response(stored.stream).text());
+        }
+        return { job: publicJob(job), live, ahead, saved, metrics, imitation };
     });
 }

@@ -150,7 +150,6 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
             </button>
             <button id="taskBoardButton" class="setup-button icon-only" type="button" data-tip="Environments &amp; tasks overview" aria-label="Environments and tasks overview">${icon("grid")}</button>
             <button id="codeEditorButton" class="setup-button icon-only" type="button" aria-controls="codeEditorPane" aria-expanded="false" data-tip="Code editor" aria-label="Code editor">${icon("code")}</button>
-            <button id="trainingButton" class="setup-button icon-only" type="button" aria-controls="trainingPanel" aria-expanded="false" data-tip="Training on the backend computer" aria-label="Training on the backend computer">${icon("training")}</button>
             <button id="cloudButton" class="setup-button icon-only" type="button" aria-controls="cloudPanel" aria-expanded="false" data-tip="Training: progress chart, checkpoints, this PC and RunPod GPUs" aria-label="Training panel">${icon("cloud")}</button>
             <button id="demoModeButton" class="setup-button icon-only demo-icon" type="button" aria-controls="demoPanel" aria-expanded="false" data-tip="Demonstration mode: record keyboard demos" aria-label="Demonstration mode: record keyboard demos">${icon("record")}</button>
             <button id="isaacDesktopButton" class="setup-button icon-only" type="button" data-tip="Open the current scene in Isaac Lab on the backend computer" aria-label="Open the current scene in Isaac Lab on the backend computer">${icon("monitor")}</button>
@@ -698,53 +697,12 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
     </form>
     <p class="ai-assistant-note">Safety-checked and rate-limited · <span id="aiAssistantQuota">file sharing is off</span>. The assistant never saves or executes code automatically.</p>
   </aside>
-  <aside id="trainingPanel" class="training-panel" aria-label="Policy training" hidden>
-    <header class="training-panel-header">
-      <div><span id="trainingEngineLabel" class="panel-eyebrow">MuJoCo · DAPG</span><strong>Policy training</strong></div>
-      <button id="trainingCloseButton" class="secondary-button" type="button">Close</button>
-    </header>
-    <p id="trainingSafety" class="training-safety">Fine-tunes a private copy of the stable Relocate checkpoint. The reference checkpoint is never overwritten.</p>
-    <div class="training-controls">
-      <label>Checkpoint name<input id="trainingName" type="text" maxlength="48" placeholder="Automatic name" /></label>
-      <label>Iterations · additional when resuming<input id="trainingIterations" type="number" min="1" step="1" value="10" /></label>
-      <label id="trainingTrajectoriesLabel">Trajectories<input id="trainingTrajectories" type="number" min="1" max="8" value="3" /></label>
-      <label id="trainingHorizonLabel">Horizon<input id="trainingHorizon" type="number" min="20" max="500" value="200" /></label>
-      <label id="trainingEnvironmentsLabel" hidden>Parallel environments<select id="trainingEnvironments"><option value="16">16</option><option value="32">32</option><option value="64">64</option><option value="128">128</option><option value="256" selected>256 · recommended</option><option value="512">512 · experimental</option></select></label>
-      <label id="trainingResumeLabel" hidden>Continue training from checkpoint<select id="trainingResumeSelect"><option value="">From scratch</option></select><small>Demo checkpoints restore their demos and curriculum automatically, without repeating BC.</small></label>
-      <label id="trainingDemosLabel" class="training-demos-label" hidden>Warm start from demonstrations<select id="trainingDemosSelect" multiple size="3" aria-label="Demonstrations used for behavior cloning"></select><small>Optional · Ctrl/Cmd-click selects several demos</small></label>
-      <label id="trainingBcEpochsLabel" hidden>Imitation epochs<input id="trainingBcEpochs" type="number" min="1" max="2000" step="1" value="200" /></label>
-      <label>Seed<input id="trainingSeed" type="number" min="0" value="123" /></label>
-    </div>
-    <div class="training-actions">
-      <button id="trainingStartButton" class="apply-button" type="button">Start new training run</button>
-      <button id="trainingStopButton" class="secondary-button" type="button" disabled>Stop</button>
-      <button id="trainingCancelButton" class="training-cancel-button" type="button" disabled>Cancel training</button>
-      <label class="training-run-history"><span>Progress history · one entry per training run</span><select id="trainingRunSelect" aria-label="Training run progress history"><option value="">No runs yet</option></select></label>
-    </div>
-    <p id="trainingActiveRun" class="generator-message" aria-live="polite"></p>
-    <p id="trainingMessage" class="generator-message" aria-live="polite">Ready to create an isolated training run.</p>
-    <p id="trainingImitationResult" class="generator-message" hidden></p>
-    <p id="trainingDemoGuidance" class="generator-message" hidden></p>
-    <div class="training-metrics">
-      <article><span>Status</span><strong id="trainingStatus">Idle</strong></article>
-      <article><span>Iteration</span><strong id="trainingIteration">0 / 0</strong></article>
-      <article><span>Mean reward</span><strong id="trainingReward">—</strong></article>
-      <article><span id="trainingLossLabel">VF error</span><strong id="trainingLoss">—</strong></article>
-    </div>
-    <section class="training-chart-card">
-      <div><strong>Learning progress</strong><span>Reward, value-function error, and imitation loss</span></div>
-      <svg id="trainingChart" viewBox="0 0 640 220" role="img" aria-label="Training reward and loss chart"></svg>
-      <div class="training-chart-legend"><span class="reward">Mean reward</span><span class="loss">VF error after</span><span class="bc-loss">BC loss (log scale)</span></div>
-    </section>
-    <div class="training-checkpoints"><strong>New checkpoints</strong><span id="trainingCheckpoints">None yet</span></div>
-  </aside>
 `;
 
 const startButton =
     document.querySelector<HTMLButtonElement>("#startButton")!;
 const episodeResetButton = document.querySelector<HTMLButtonElement>("#episodeResetButton")!;
 const sceneEditButton = document.querySelector<HTMLButtonElement>("#sceneEditButton")!;
-const trainingButton = document.querySelector<HTMLButtonElement>("#trainingButton")!;
 const demoModeButton = document.querySelector<HTMLButtonElement>("#demoModeButton")!;
 const demoPanel = document.querySelector<HTMLElement>("#demoPanel")!;
 const demoNameInput = document.querySelector<HTMLInputElement>("#demoNameInput")!;
@@ -762,37 +720,6 @@ const demoLibraryPanel = document.querySelector<HTMLElement>("#demoLibraryPanel"
 const demoPlayButton = document.querySelector<HTMLButtonElement>("#demoPlayButton")!;
 const demoMessage = document.querySelector<HTMLParagraphElement>("#demoMessage")!;
 const isaacDesktopButton = document.querySelector<HTMLButtonElement>("#isaacDesktopButton")!;
-const trainingPanel = document.querySelector<HTMLElement>("#trainingPanel")!;
-const trainingCloseButton = document.querySelector<HTMLButtonElement>("#trainingCloseButton")!;
-const trainingStartButton = document.querySelector<HTMLButtonElement>("#trainingStartButton")!;
-const trainingStopButton = document.querySelector<HTMLButtonElement>("#trainingStopButton")!;
-const trainingCancelButton = document.querySelector<HTMLButtonElement>("#trainingCancelButton")!;
-const trainingRunSelect = document.querySelector<HTMLSelectElement>("#trainingRunSelect")!;
-const trainingName = document.querySelector<HTMLInputElement>("#trainingName")!;
-const trainingEngineLabel = document.querySelector<HTMLElement>("#trainingEngineLabel")!;
-const trainingSafety = document.querySelector<HTMLElement>("#trainingSafety")!;
-const trainingIterations = document.querySelector<HTMLInputElement>("#trainingIterations")!;
-const trainingTrajectories = document.querySelector<HTMLInputElement>("#trainingTrajectories")!;
-const trainingHorizon = document.querySelector<HTMLInputElement>("#trainingHorizon")!;
-const trainingTrajectoriesLabel = document.querySelector<HTMLElement>("#trainingTrajectoriesLabel")!;
-const trainingHorizonLabel = document.querySelector<HTMLElement>("#trainingHorizonLabel")!;
-const trainingEnvironmentsLabel = document.querySelector<HTMLElement>("#trainingEnvironmentsLabel")!;
-const trainingEnvironments = document.querySelector<HTMLSelectElement>("#trainingEnvironments")!;
-const trainingResumeLabel = document.querySelector<HTMLElement>("#trainingResumeLabel")!;
-const trainingResumeSelect = document.querySelector<HTMLSelectElement>("#trainingResumeSelect")!;
-const trainingDemosLabel = document.querySelector<HTMLElement>("#trainingDemosLabel")!;
-const trainingDemosSelect = document.querySelector<HTMLSelectElement>("#trainingDemosSelect")!;
-const trainingBcEpochsLabel = document.querySelector<HTMLElement>("#trainingBcEpochsLabel")!;
-const trainingBcEpochs = document.querySelector<HTMLInputElement>("#trainingBcEpochs")!;
-const trainingSeed = document.querySelector<HTMLInputElement>("#trainingSeed")!;
-const trainingMessage = document.querySelector<HTMLParagraphElement>("#trainingMessage")!;
-const trainingStatus = document.querySelector<HTMLElement>("#trainingStatus")!;
-const trainingIteration = document.querySelector<HTMLElement>("#trainingIteration")!;
-const trainingReward = document.querySelector<HTMLElement>("#trainingReward")!;
-const trainingLoss = document.querySelector<HTMLElement>("#trainingLoss")!;
-const trainingLossLabel = document.querySelector<HTMLElement>("#trainingLossLabel")!;
-const trainingChart = document.querySelector<SVGSVGElement>("#trainingChart")!;
-const trainingCheckpoints = document.querySelector<HTMLElement>("#trainingCheckpoints")!;
 const resetCameraButton = document.querySelector<HTMLButtonElement>("#resetCameraButton")!;
 
 const simulationImage =
@@ -1054,46 +981,12 @@ type SceneAsset = {
     color: number[];
 };
 type SceneProposal = {name: string; summary: string; assets: SceneAsset[]; warnings: string[]};
-type TrainingMetric = {
-    iteration: number; reward_mean: number; reward_std: number; reward_min: number; reward_max: number;
-    kl_distance: number; surrogate_improvement: number; vf_error_before: number; vf_error_after: number;
-    success_rate: number; samples: number; seconds: number;
-};
-type BehaviorCloningMetric = {epoch: number; loss: number};
-type TrainingRun = {
-    id: string;
-    status: {status: string; phase?: string; iteration?: number; error?: string; latest_checkpoint?: string; bc_epoch?: number; bc_epochs?: number; bc_loss?: number};
-    config: {name?: string; engine?: SimulationEngine; isaac_task?: IsaacTask; iterations?: number; trajectories?: number; horizon?: number; num_envs?: number; seed?: number; demo_ids?: string[]; bc_epochs?: number};
-    metrics: TrainingMetric[];
-    bc_metrics?: BehaviorCloningMetric[];
-    bc_validation?: {ee_rmse_m?: number; lifted?: boolean; steps?: number; demo_steps?: number};
-    demo_ppo?: {variation_cm?: number; bc_loss?: number | null; critic_warmup?: boolean};
-    checkpoints: string[];
-};
+type TrainingRun = {id: string; config: {demo_ids?: string[]}};
 type IsaacCheckpoint = {id: string; run_id: string; name: string; label: string; modified_at: number; deletable: boolean; trainable?: boolean; isaac_task?: IsaacTask};
 type DemoRecord = {id: string; name: string; steps: number; duration: number; task?: string; user?: string};
 let selectedTaskId: TaskId = defaultConfiguration.taskId;
 let generatedObject: GeneratedObject | null = null;
-let selectedTrainingRun = "";
-let activeTrainingRun: TrainingRun | null = null;
-let trainingControlPending = false;
 
-function renderTrainingControls(): void {
-    const paused = activeTrainingRun?.status.status === "paused";
-    trainingStartButton.disabled = trainingControlPending || activeTrainingRun !== null || (selectedSimulationEngine === "isaaclab" && !isaacTask(selectedIsaacTask)?.trainable);
-    trainingStopButton.disabled = trainingControlPending || activeTrainingRun === null;
-    trainingCancelButton.disabled = trainingControlPending || activeTrainingRun === null;
-    trainingStopButton.textContent = paused ? "Continue" : "Pause";
-    trainingStopButton.dataset.action = paused ? "continue" : "pause";
-    const label = document.querySelector<HTMLParagraphElement>("#trainingActiveRun")!;
-    label.textContent = activeTrainingRun
-        ? `Active process: ${activeTrainingRun.config.name || activeTrainingRun.id} · ${activeTrainingRun.config.engine || "mujoco"} · ${activeTrainingRun.status.status} · iteration ${activeTrainingRun.status.iteration ?? 0}. Pause / Continue and Cancel control this process${selectedTrainingRun !== activeTrainingRun.id ? "; the chart below shows a different historical run" : ""}. Cancel it before starting a new run; existing checkpoints are kept.`
-        : "No active training process. You can start a new run.";
-}
-let trainingPollTimer: number | null = null;
-type ChartRange = {minimum: number; maximum: number};
-type TrainingChartState = {metrics: TrainingMetric[]; bcMetrics: BehaviorCloningMetric[]; bcLogRange: ChartRange; bcEpochs: number; rewardRange: ChartRange; lossRange: ChartRange; left: number; top: number; width: number; height: number};
-let trainingChartState: TrainingChartState | null = null;
 let activePolicyCheckpoint: string | null = null;
 let availablePolicyCheckpoints: IsaacCheckpoint[] = [];
 let availableDemos: DemoRecord[] = [];
@@ -1125,230 +1018,9 @@ async function trainingRequest<T>(path: string, options?: RequestInit): Promise<
     return response.json() as Promise<T>;
 }
 
-function chartRange(values: number[]): ChartRange {
-    if (!values.length) return {minimum: 0, maximum: 1};
-    const minimum = Math.min(...values);
-    const maximum = Math.max(...values);
-    const padding = maximum === minimum ? Math.max(Math.abs(maximum) * 0.08, 0.5) : (maximum - minimum) * 0.08;
-    return {minimum: minimum - padding, maximum: maximum + padding};
-}
-
-function chartY(value: number, range: ChartRange, top: number, height: number): number {
-    return top + height - (value - range.minimum) / (range.maximum - range.minimum) * height;
-}
-
-function chartPoints(values: number[], range: ChartRange, left: number, top: number, width: number, height: number): string {
-    if (!values.length) return "";
-    return values.map((value, index) => {
-        const x = left + (values.length === 1 ? width / 2 : index * width / (values.length - 1));
-        const y = chartY(value, range, top, height);
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-    }).join(" ");
-}
-
-function formatChartValue(value: number): string {
-    const absolute = Math.abs(value);
-    if (absolute >= 1000 || (absolute > 0 && absolute < 0.01)) return value.toExponential(1);
-    if (absolute >= 100) return value.toFixed(0);
-    if (absolute >= 10) return value.toFixed(1);
-    return value.toFixed(2);
-}
-
-function chartTicks(range: ChartRange, x: number, anchor: "start" | "end", color: string): string {
-    return Array.from({length: 5}, (_, index) => {
-        const ratio = index / 4;
-        const value = range.maximum - ratio * (range.maximum - range.minimum);
-        const y = 22 + ratio * 164;
-        return `<text x="${x}" y="${(y + 4).toFixed(1)}" text-anchor="${anchor}" fill="${color}" font-size="10">${formatChartValue(value)}</text>`;
-    }).join("");
-}
-
-function sampleTrainingMetrics(metrics: TrainingMetric[], maximum = 160): TrainingMetric[] {
-    if (metrics.length <= maximum) return metrics;
-    return Array.from({length: maximum}, (_, index) => {
-        const sourceIndex = Math.round(index * (metrics.length - 1) / (maximum - 1));
-        return metrics[sourceIndex];
-    });
-}
-
-function chartMarkers(points: string[], radius: number, color: string): string {
-    const visiblePoints = points.length <= 60
-        ? points
-        : [points[0], points.at(-1)!];
-    return visiblePoints.map((point) => {
-        const [x, y] = point.split(",");
-        return `<circle cx="${x}" cy="${y}" r="${radius}" fill="${color}"/>`;
-    }).join("");
-}
-
-function renderTrainingRun(run: TrainingRun | null): void {
-    const guidance = document.querySelector<HTMLElement>("#trainingDemoGuidance")!;
-    const demoPpo = run?.demo_ppo;
-    guidance.hidden = demoPpo?.variation_cm == null;
-    if (demoPpo?.variation_cm != null) guidance.textContent = `Demo-guided PPO · ${demoPpo.critic_warmup ? "Critic warmup; BC actor held fixed" : "Demo imitation remains active"} · Object XY variation ±${demoPpo.variation_cm.toFixed(2)} cm${demoPpo.bc_loss != null ? ` · PPO-stage BC loss ${demoPpo.bc_loss.toFixed(5)}` : ""}`;
-    const imitationResult = document.querySelector<HTMLElement>("#trainingImitationResult")!;
-    const validation = run?.bc_validation;
-    imitationResult.hidden = validation?.ee_rmse_m == null;
-    if (validation?.ee_rmse_m != null) imitationResult.textContent = `BC physics test · Gripper trajectory error ${(validation.ee_rmse_m * 100).toFixed(2)} cm · Lift ${validation.lifted ? "successful" : "not yet successful"} · ${validation.steps}/${validation.demo_steps} steps`;
-    if (!run) {
-        trainingStatus.textContent = "Idle";
-        trainingIteration.textContent = "0 / 0";
-        trainingReward.textContent = "—";
-        trainingLoss.textContent = "—";
-        trainingCheckpoints.textContent = "None yet";
-        trainingChart.innerHTML = `<text x="320" y="112" text-anchor="middle" fill="#71717a" font-size="15">Metrics appear after the first iteration</text>`;
-        renderTrainingControls();
-        trainingChartState = null;
-        return;
-    }
-    const state = run.status.status;
-    const imitation = run.status.phase === "behavior_cloning";
-    const latest = run.metrics.at(-1);
-    trainingStatus.textContent = imitation ? "Imitation" : state[0]?.toUpperCase() + state.slice(1);
-    trainingIteration.textContent = imitation
-        ? `${run.status.bc_epoch ?? 0} / ${run.status.bc_epochs ?? run.config.bc_epochs ?? "—"} BC`
-        : `${run.status.iteration ?? run.metrics.length} / ${run.config.iterations ?? "—"}`;
-    trainingReward.textContent = imitation ? "—" : latest ? latest.reward_mean.toFixed(3) : "—";
-    trainingLoss.textContent = imitation && run.status.bc_loss != null
-        ? run.status.bc_loss.toFixed(5)
-        : latest ? latest.vf_error_after.toFixed(4) : "—";
-    trainingLossLabel.textContent = imitation ? "BC loss" : selectedSimulationEngine === "isaaclab" ? "Value loss" : "VF error";
-    renderTrainingControls();
-    trainingCheckpoints.textContent = run.checkpoints.length ? run.checkpoints.join(" · ") : "None yet";
-    if (imitation) trainingMessage.textContent = "Learning the selected demonstration actions first; PPO fine-tuning starts automatically afterwards.";
-    if (run.status.error) trainingMessage.textContent = run.status.error;
-    const plottedMetrics = sampleTrainingMetrics(run.metrics);
-    const plottedBcMetrics = run.bc_metrics ?? [];
-    const rewards = plottedMetrics.map((metric) => metric.reward_mean);
-    const losses = plottedMetrics.map((metric) => metric.vf_error_after);
-    const rewardRange = chartRange(rewards);
-    const lossRange = chartRange(losses);
-    const bcLogValues = plottedBcMetrics.map((metric) => Math.log10(Math.max(metric.loss, 1e-12)));
-    const bcLogRange = chartRange(bcLogValues);
-    const plot = {left: 72, top: 22, width: 486, height: 164};
-    trainingChartState = plottedMetrics.length || plottedBcMetrics.length
-        ? {metrics: plottedMetrics, bcMetrics: plottedBcMetrics, bcLogRange, bcEpochs: run.config.bc_epochs ?? plottedBcMetrics.at(-1)?.epoch ?? 0, rewardRange, lossRange, ...plot} : null;
-    const rewardPoints = chartPoints(rewards, rewardRange, plot.left, plot.top, plot.width, plot.height).split(" ").filter(Boolean);
-    const lossPoints = chartPoints(losses, lossRange, plot.left, plot.top, plot.width, plot.height).split(" ").filter(Boolean);
-    const bcPoints = chartPoints(bcLogValues, bcLogRange, plot.left, plot.top, plot.width, plot.height).split(" ").filter(Boolean);
-    const firstIteration = plottedMetrics[0]?.iteration ?? 0;
-    const lastIteration = plottedMetrics.at(-1)?.iteration ?? 0;
-    trainingChart.innerHTML = `
-      <path d="M72 22V186H558V22" fill="none" stroke="#3f3f46" stroke-width="1"/>
-      <path d="M72 22H558M72 63H558M72 104H558M72 145H558M72 186H558" fill="none" stroke="#27272a" stroke-width="1"/>
-      ${chartTicks(rewardRange, 64, "end", "#a3e635")}
-      ${chartTicks(lossRange, 566, "start", "#60a5fa")}
-      <text x="14" y="104" text-anchor="middle" fill="#a3e635" font-size="10" transform="rotate(-90 14 104)">Mean reward</text>
-      <text x="628" y="104" text-anchor="middle" fill="#60a5fa" font-size="10" transform="rotate(90 628 104)">VF loss</text>
-      <polyline points="${rewardPoints.join(" ")}" fill="none" stroke="#a3e635" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-      ${chartMarkers(rewardPoints, 4, "#a3e635")}
-      <polyline points="${lossPoints.join(" ")}" fill="none" stroke="#60a5fa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-      ${chartMarkers(lossPoints, 3, "#60a5fa")}
-      <polyline points="${bcPoints.join(" ")}" fill="none" stroke="#c084fc" stroke-width="2.5" stroke-dasharray="5 4" stroke-linecap="round" stroke-linejoin="round"/>
-      ${chartMarkers(bcPoints, 3, "#c084fc")}
-      <text x="72" y="210" fill="#71717a" font-size="12">Iteration ${firstIteration}</text>
-      <text x="558" y="210" text-anchor="end" fill="#71717a" font-size="12">${lastIteration}</text>
-      ${plottedBcMetrics.length ? `<text x="315" y="16" text-anchor="middle" fill="#c084fc" font-size="10">BC epoch ${plottedBcMetrics[0].epoch} → ${plottedBcMetrics.at(-1)!.epoch} · ${formatChartValue(plottedBcMetrics.at(-1)!.loss)}</text>` : ""}
-      <g id="trainingChartHover" visibility="hidden" pointer-events="none">
-        <line id="trainingChartHoverLine" y1="22" y2="186" stroke="#d4d4d8" stroke-width="1" stroke-dasharray="3 3" opacity=".7"/>
-        <circle id="trainingChartRewardPoint" r="5" fill="#a3e635" stroke="#09090b" stroke-width="2"/>
-        <circle id="trainingChartLossPoint" r="4" fill="#60a5fa" stroke="#09090b" stroke-width="2"/>
-        <circle id="trainingChartBcPoint" r="5" fill="#c084fc" stroke="#09090b" stroke-width="2" visibility="hidden"/>
-        <g id="trainingChartTooltip"><rect width="166" height="48" rx="6" fill="#18181b" stroke="#52525b"/><text id="trainingChartTooltipIteration" x="9" y="16" fill="#d4d4d8" font-size="11"></text><text id="trainingChartTooltipValues" x="9" y="35" fill="#f4f4f5" font-size="11"></text></g>
-      </g>`;
-}
-
-trainingChart.addEventListener("pointermove", (event) => {
-    const state = trainingChartState;
-    if (!state) return;
-    const bounds = trainingChart.getBoundingClientRect();
-    const svgX = (event.clientX - bounds.left) * 640 / bounds.width;
-    const relative = Math.max(0, Math.min(1, (svgX - state.left) / state.width));
-    const svgY = (event.clientY - bounds.top) * 220 / bounds.height;
-    const bcIndex = Math.round(relative * (state.bcMetrics.length - 1));
-    const bcMetric = state.bcMetrics[bcIndex];
-    const bcY = bcMetric ? chartY(Math.log10(Math.max(bcMetric.loss, 1e-12)), state.bcLogRange, state.top, state.height) : Infinity;
-    const index = Math.round(relative * (state.metrics.length - 1));
-    const metric = state.metrics[index];
-    const useBc = Boolean(bcMetric) && (!metric || Math.abs(svgY - bcY) < Math.min(
-        Math.abs(svgY - chartY(metric.reward_mean, state.rewardRange, state.top, state.height)),
-        Math.abs(svgY - chartY(metric.vf_error_after, state.lossRange, state.top, state.height)),
-    ));
-    const bcPoint = trainingChart.querySelector<SVGCircleElement>("#trainingChartBcPoint");
-    if (useBc && bcPoint) {
-        const x = state.left + (state.bcMetrics.length === 1 ? state.width / 2 : bcIndex * state.width / (state.bcMetrics.length - 1));
-        const hover = trainingChart.querySelector<SVGGElement>("#trainingChartHover")!;
-        const line = trainingChart.querySelector<SVGLineElement>("#trainingChartHoverLine")!;
-        line.setAttribute("x1", String(x)); line.setAttribute("x2", String(x));
-        bcPoint.setAttribute("cx", String(x)); bcPoint.setAttribute("cy", String(bcY));
-        bcPoint.setAttribute("visibility", "visible");
-        trainingChart.querySelector("#trainingChartRewardPoint")?.setAttribute("visibility", "hidden");
-        trainingChart.querySelector("#trainingChartLossPoint")?.setAttribute("visibility", "hidden");
-        trainingChart.querySelector("#trainingChartTooltip")!.setAttribute("transform", `translate(${x > 390 ? x - 174 : x + 8} ${Math.max(24, Math.min(136, bcY - 24))})`);
-        trainingChart.querySelector("#trainingChartTooltipIteration")!.textContent = `BC epoch ${bcMetric.epoch} / ${state.bcEpochs}`;
-        trainingChart.querySelector("#trainingChartTooltipValues")!.textContent = `BC loss ${bcMetric.loss.toPrecision(6)}`;
-        hover.setAttribute("visibility", "visible");
-        return;
-    }
-    if (!metric) return;
-    bcPoint?.setAttribute("visibility", "hidden");
-    trainingChart.querySelector("#trainingChartRewardPoint")?.setAttribute("visibility", "visible");
-    trainingChart.querySelector("#trainingChartLossPoint")?.setAttribute("visibility", "visible");
-    const x = state.left + (state.metrics.length === 1 ? state.width / 2 : index * state.width / (state.metrics.length - 1));
-    const rewardY = chartY(metric.reward_mean, state.rewardRange, state.top, state.height);
-    const lossY = chartY(metric.vf_error_after, state.lossRange, state.top, state.height);
-    const hover = trainingChart.querySelector<SVGGElement>("#trainingChartHover");
-    const line = trainingChart.querySelector<SVGLineElement>("#trainingChartHoverLine");
-    const rewardPoint = trainingChart.querySelector<SVGCircleElement>("#trainingChartRewardPoint");
-    const lossPoint = trainingChart.querySelector<SVGCircleElement>("#trainingChartLossPoint");
-    const tooltip = trainingChart.querySelector<SVGGElement>("#trainingChartTooltip");
-    const iterationText = trainingChart.querySelector<SVGTextElement>("#trainingChartTooltipIteration");
-    const valuesText = trainingChart.querySelector<SVGTextElement>("#trainingChartTooltipValues");
-    if (!hover || !line || !rewardPoint || !lossPoint || !tooltip || !iterationText || !valuesText) return;
-    line.setAttribute("x1", String(x)); line.setAttribute("x2", String(x));
-    rewardPoint.setAttribute("cx", String(x)); rewardPoint.setAttribute("cy", String(rewardY));
-    lossPoint.setAttribute("cx", String(x)); lossPoint.setAttribute("cy", String(lossY));
-    tooltip.setAttribute("transform", `translate(${x > 390 ? x - 174 : x + 8} ${Math.max(24, Math.min(136, rewardY - 24))})`);
-    iterationText.textContent = `Iteration ${metric.iteration}`;
-    valuesText.textContent = `Reward ${formatChartValue(metric.reward_mean)} · Loss ${formatChartValue(metric.vf_error_after)}`;
-    hover.setAttribute("visibility", "visible");
-});
-trainingChart.addEventListener("pointerleave", () => trainingChart.querySelector("#trainingChartHover")?.setAttribute("visibility", "hidden"));
-
-async function refreshTrainingRuns(preferred = selectedTrainingRun): Promise<void> {
-    try {
-        const result = await trainingRequest<{runs: TrainingRun[]; active_run?: TrainingRun | null}>(`/runs?engine=${selectedSimulationEngine}${selectedSimulationEngine === "isaaclab" ? `&isaac_task=${selectedIsaacTask}` : ""}`);
-        activeTrainingRun = result.active_run ?? result.runs.find((run) => ["starting", "training", "paused"].includes(run.status.status)) ?? null;
-        if (activeTrainingRun && !result.runs.some((run) => run.id === activeTrainingRun!.id)) result.runs.unshift(activeTrainingRun);
-        trainingRunSelect.replaceChildren();
-        if (!result.runs.length) {
-            trainingRunSelect.append(new Option("No runs yet", ""));
-            selectedTrainingRun = "";
-            renderTrainingRun(null);
-            return;
-        }
-        for (const run of result.runs) {
-            const checkpointCount = run.checkpoints.length;
-            const checkpointLabel = `${checkpointCount} checkpoint${checkpointCount === 1 ? "" : "s"}`;
-            trainingRunSelect.append(new Option(
-                `${run.config.name || run.id} · ${run.status.status} · ${checkpointLabel}`,
-                run.id,
-            ));
-        }
-        const run = result.runs.find((item) => item.id === preferred) ?? activeTrainingRun ?? result.runs[0];
-        selectedTrainingRun = run.id;
-        trainingRunSelect.value = run.id;
-        renderTrainingRun(run);
-        if (selectedSimulationEngine === "isaaclab" && run.checkpoints.length) void refreshCheckpoints();
-    } catch (error) {
-        trainingMessage.textContent = error instanceof Error ? error.message : "Could not load training runs.";
-    }
-}
-
 async function refreshCheckpoints(): Promise<void> {
     if (selectedSimulationEngine !== "isaaclab") return;
     const playbackValue = checkpointSelect.value;
-    const resumeValue = trainingResumeSelect.value;
     try {
         const result = await trainingRequest<{checkpoints: IsaacCheckpoint[]; selected?: string | null}>(`/checkpoints?isaac_task=${selectedIsaacTask}`);
         activePolicyCheckpoint = result.selected ?? null;
@@ -1359,17 +1031,15 @@ async function refreshCheckpoints(): Promise<void> {
             return option;
         });
         checkpointSelect.replaceChildren(new Option(selectedIsaacTask === "rack_five" ? "Scene preview (no policy)" : "Scripted preview", ""), ...options.map((option) => option.cloneNode(true) as HTMLOptionElement));
-        trainingResumeSelect.replaceChildren(new Option("From scratch", ""), ...options.filter((_, index) => result.checkpoints[index].trainable !== false));
         checkpointSelect.value = playbackValue || result.selected || "";
         if (!checkpointSelect.value && playbackValue) checkpointSelect.value = result.selected ?? "";
-        trainingResumeSelect.value = resumeValue;
         checkpointLoadButton.disabled = false;
         renderCheckpointMenu();
         renderPolicyEvaluationOptions();
         void refreshCheckpointDemonstrations();
     } catch (error) {
         checkpointLoadButton.disabled = true;
-        trainingMessage.textContent = error instanceof Error ? error.message : "Could not load checkpoints.";
+        checkpointLoadButton.title = error instanceof Error ? error.message : "Could not load checkpoints.";
     }
 }
 
@@ -1438,10 +1108,10 @@ async function deletePolicyCheckpoint(checkpoint: string): Promise<void> {
         availablePolicyCheckpoints = availablePolicyCheckpoints.filter((candidate) => candidate.id !== checkpoint);
         if (checkpointSelect.value === checkpoint) checkpointSelect.value = activePolicyCheckpoint ?? "";
         renderCheckpointMenu();
-        trainingMessage.textContent = `Deleted ${label}. Historical reference policies remain protected.`;
-        await refreshTrainingRuns();
+        setStatus(`Deleted ${label}`, "connected");
+        void trainingProgress.refresh();
     } catch (error) {
-        trainingMessage.textContent = error instanceof Error ? error.message : "Could not delete checkpoint.";
+        setStatus(error instanceof Error ? error.message : "Could not delete checkpoint.", "error");
         await refreshCheckpoints();
     }
 }
@@ -1529,9 +1199,7 @@ async function selectIsaacTask(task: IsaacTask): Promise<void> {
             const result = await trainingRequest<{task: IsaacTask; worker?: {status?: string; task?: IsaacTask; error?: string}}>("/isaac-task");
             if (result.worker?.status === "ready" && result.worker.task === task) {
                 activePolicyCheckpoint = null;
-                selectedTrainingRun = "";
                 await refreshCheckpoints();
-                if (!trainingPanel.hidden) await refreshTrainingRuns();
                 setStatus(`${isaacTaskName(task)} ready`, "connected");
                 connectToSimulation(false, true);
                 return;
@@ -1552,66 +1220,6 @@ async function selectIsaacTask(task: IsaacTask): Promise<void> {
     }
 }
 
-function setTrainingOpen(open: boolean): void {
-    trainingPanel.hidden = !open;
-    trainingButton.setAttribute("aria-expanded", String(open));
-    if (open) {
-        void refreshTrainingRuns();
-        void refreshCheckpoints();
-        void refreshDemos();
-        if (trainingPollTimer === null) trainingPollTimer = window.setInterval(() => void refreshTrainingRuns(), 3000);
-    } else if (trainingPollTimer !== null) {
-        window.clearInterval(trainingPollTimer);
-        trainingPollTimer = null;
-    }
-}
-
-function updateTrainingUi(): void {
-    const usesIsaac = selectedSimulationEngine === "isaaclab";
-    trainingEngineLabel.textContent = usesIsaac ? "NVIDIA Isaac Lab · RSL-RL PPO" : "MuJoCo · DAPG";
-    trainingSafety.textContent = usesIsaac
-        ? selectedIsaacTask === "cell_lab_incubator"
-            ? "Physical tube pickup and loading in the cell culture laboratory. Automatic outer/glass doors and IK reference (not neural); playback only. Existing training tasks remain available."
-        : selectedIsaacTask === "cell_lab"
-            ? "Separate cell culture laboratory with a physical Cube Lift IK reference (not neural). Background lab props are fixed for this first version; the existing training tasks remain available."
-        : selectedIsaacTask === "incubator"
-            ? "Physical grasp + IK reference with automatic door: playback only, not a trained neural policy. Existing learning tasks are unchanged."
-        : selectedIsaacTask === "rack_five"
-            ? "Separate scene preview: five movable tubes seated in a twelve-hole rack. No learning objective or autonomous policy is defined yet."
-        : selectedIsaacTask === "rack_vision"
-            ? "RGB-D marker perception + IK reference, playback only. Object/rack poses are estimated from images, not simulator state. Use the original upright insertion task for PPO/BC."
-        : selectedIsaacTask === "rack_insert"
-            ? "Upright tube insertion: a contact-aware IK reference is available in Load policy (not a neural policy). Record demos or train a separate PPO/BC policy; existing checkpoints are preserved."
-        : selectedIsaacTask === "graspgen"
-            ? "Pretrained NVIDIA GraspGenX grasp predictions + Isaac Lula IK. Playback only; select Stage 1 Lift Test Tube for PPO/BC training. This is not GEN-1.5 or an end-to-end learned arm policy."
-        : selectedIsaacTask === "vision"
-            ? "Trains the separate Franka Vision task with a noisy pose-estimator proxy. Playback triangulates XYZ from real stereo camera pixels; existing State policies remain compatible."
-            : selectedIsaacTask === "labware_lift"
-                ? "Trains a separate first-stage task: reach, grasp, and lift the test tube. Placement and cube checkpoints remain untouched."
-            : selectedIsaacTask === "labware"
-                ? "Trains the separate Franka test-tube placement task with parallel GPU environments. Cube checkpoints and environments remain untouched."
-                : selectedIsaacTask !== "state"
-                ? `${isaacTaskName(selectedIsaacTask)}: ${isaacTask(selectedIsaacTask)?.detail ?? ""}`
-                : "Runs the official Franka Cube Lift trainer headlessly on the GPU. Checkpoints are isolated from the live viewer and Vision policies."
-        : "Fine-tunes a private copy of the stable Relocate checkpoint. The reference checkpoint is never overwritten.";
-    trainingTrajectoriesLabel.hidden = usesIsaac;
-    trainingHorizonLabel.hidden = usesIsaac;
-    trainingEnvironmentsLabel.hidden = !usesIsaac;
-    trainingResumeLabel.hidden = !usesIsaac;
-    trainingDemosLabel.hidden = !usesIsaac;
-    trainingBcEpochsLabel.hidden = !usesIsaac;
-    if (usesIsaac) trainingIterations.removeAttribute("max");
-    else trainingIterations.max = "25";
-    if (!usesIsaac && Number(trainingIterations.value) > 25) trainingIterations.value = "10";
-    trainingStartButton.textContent = usesIsaac ? "Start Isaac training" : "Start new training run";
-    trainingLossLabel.textContent = usesIsaac ? "Value loss" : "VF error";
-    trainingMessage.textContent = usesIsaac
-        ? isCellLabTask(selectedIsaacTask) ? "Laboratory reference is playback-only; Reset repeats the task. Existing learning tasks remain available." : selectedIsaacTask === "incubator" ? "Incubator loading reference is playback-only; Reset repeats the physical sequence." : selectedIsaacTask === "rack_five" ? "Five-tube scene preview; training is not configured yet." : selectedIsaacTask === "rack_vision" ? "Vision reference is playback-only." : selectedIsaacTask === "graspgen" ? "Pretrained pickup is playback-only; no training needed." : "Ready for isolated GPU training with parallel environments."
-        : "Ready to create an isolated training run.";
-    renderTrainingDemoOptions();
-    renderTrainingControls();
-}
-
 async function openIsaacDesktop(): Promise<void> {
     isaacDesktopButton.disabled = true;
     setStatus("Opening Isaac Lab on this computer…", "connecting");
@@ -1622,93 +1230,6 @@ async function openIsaacDesktop(): Promise<void> {
         setStatus(error instanceof Error ? error.message : "Could not open Isaac Lab Desktop.", "error");
     } finally {
         window.setTimeout(() => { isaacDesktopButton.disabled = selectedSimulationEngine !== "isaaclab"; }, 3000);
-    }
-}
-
-async function startTraining(): Promise<void> {
-    trainingStartButton.disabled = true;
-    trainingMessage.textContent = selectedSimulationEngine === "isaaclab"
-        ? "Starting Isaac Lab headlessly; its first GPU startup can take a little while…"
-        : "Starting an isolated DAPG process…";
-    try {
-        const selectedDemoIds = selectedSimulationEngine === "isaaclab"
-            ? Array.from(trainingDemosSelect.selectedOptions, (option) => option.value)
-            : [];
-        const run = await trainingRequest<TrainingRun>("/start", {
-            method: "POST",
-            body: JSON.stringify({
-                engine: selectedSimulationEngine,
-                user: sceneUserInput.value.trim() || "Guest",
-                name: trainingName.value.trim() || null,
-                iterations: Number(trainingIterations.value),
-                trajectories: Number(trainingTrajectories.value),
-                horizon: Number(trainingHorizon.value),
-                num_envs: Number(trainingEnvironments.value),
-                resume_checkpoint: selectedSimulationEngine === "isaaclab" ? trainingResumeSelect.value || null : null,
-                isaac_task: selectedIsaacTask,
-                demo_ids: selectedDemoIds,
-                bc_epochs: Number(trainingBcEpochs.value),
-                seed: Number(trainingSeed.value),
-            }),
-        });
-        selectedTrainingRun = run.id;
-        captureEvent("training_started", {
-            engine: selectedSimulationEngine,
-            iterations: Number(trainingIterations.value),
-            environments: selectedSimulationEngine === "isaaclab" ? Number(trainingEnvironments.value) : null,
-            resumed: selectedSimulationEngine === "isaaclab" && Boolean(trainingResumeSelect.value),
-            isaac_task: selectedSimulationEngine === "isaaclab" ? selectedIsaacTask : null,
-            demonstrations: selectedDemoIds.length,
-        });
-        trainingMessage.textContent = `Training ${run.id} started. You may close this panel; the backend continues.`;
-        await refreshTrainingRuns(run.id);
-    } catch (error) {
-        trainingMessage.textContent = error instanceof Error ? error.message : "Could not start training.";
-        await refreshTrainingRuns();
-    }
-}
-
-async function stopTraining(): Promise<void> {
-    if (!activeTrainingRun || trainingControlPending) return;
-    const runId = activeTrainingRun.id;
-    const continuing = trainingStopButton.dataset.action === "continue";
-    trainingControlPending = true;
-    renderTrainingControls();
-    trainingMessage.textContent = continuing ? "Continuing the same training process and learning curve…" : "Pausing the training process with its current GPU and optimizer state…";
-    try {
-        const action = continuing ? "continue" : "stop";
-        const run = await trainingRequest<TrainingRun>(`/runs/${encodeURIComponent(runId)}/${action}`, {method: "POST"});
-        activeTrainingRun = run;
-        selectedTrainingRun = run.id;
-        renderTrainingRun(run);
-        trainingMessage.textContent = continuing ? "Training continued. New iterations will extend the existing curve." : "Training paused. Its exact process state is retained; press Continue to resume.";
-    } catch (error) {
-        trainingMessage.textContent = error instanceof Error ? error.message : `Could not ${continuing ? "continue" : "pause"} training.`;
-    } finally {
-        trainingControlPending = false;
-        await refreshTrainingRuns();
-    }
-}
-
-async function cancelTraining(): Promise<void> {
-    if (!activeTrainingRun || trainingControlPending) return;
-    const runId = activeTrainingRun.id;
-    if (!window.confirm(`Cancel active training "${activeTrainingRun.config.name || runId}"? Existing metrics and checkpoints will be kept, but the in-memory optimizer state will be lost.`)) return;
-    trainingControlPending = true;
-    renderTrainingControls();
-    trainingMessage.textContent = "Cancelling the training process and preserving its checkpoints…";
-    try {
-        const run = await trainingRequest<TrainingRun>(`/runs/${encodeURIComponent(runId)}/cancel`, {method: "POST"});
-        activeTrainingRun = null;
-        selectedTrainingRun = run.id;
-        renderTrainingRun(run);
-        trainingMessage.textContent = "Training cancelled. Existing checkpoints were kept; you can start a new run now.";
-        await refreshCheckpoints();
-    } catch (error) {
-        trainingMessage.textContent = error instanceof Error ? error.message : "Could not cancel training.";
-    } finally {
-        trainingControlPending = false;
-        await refreshTrainingRuns();
     }
 }
 
@@ -2745,6 +2266,12 @@ const trainingProgress = initTrainingProgress({
     taskName: (task) => isIsaacTask(task) ? isaacTaskName(task) : task,
     playingCheckpoint: () => activePolicyCheckpoint,
     play: playTrainingCheckpoint,
+    user: () => sceneUserInput.value.trim() || "Guest",
+    demos: async () => {
+        const response = await fetch(backendHttpUrl(`/api/isaac/demos/${encodeURIComponent(sceneUserInput.value.trim() || "Guest")}`), {cache: "no-store"});
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return (await response.json() as {demos?: DemoRecord[]}).demos ?? [];
+    },
     isVisible: () => !document.querySelector("#cloudPanel")?.classList.contains("collapsed"),
 });
 initCloud(document.querySelector<HTMLButtonElement>("#cloudButton")!, trainingProgress);
@@ -3127,7 +2654,6 @@ async function syncIsaacTaskSelection(): Promise<void> {
         selectedIsaacTask = backendTask;
         isaacTaskSelect.value = backendTask;
         applyConfiguration();
-        updateTrainingUi();
         visionSensorPanel.hidden = backendTask !== "vision" && backendTask !== "rack_vision";
         await refreshCheckpoints();
     } catch {
@@ -3150,11 +2676,8 @@ function updateEngineUi(): void {
         if (button.dataset.liveAsset) button.draggable = supported;
     });
     cameraHelp.textContent = "Left-drag to orbit · Middle-drag or Shift-drag to pan · Scroll or pinch to zoom";
-    trainingButton.disabled = false;
     isaacDesktopButton.hidden = usesMujoco;
     isaacDesktopButton.disabled = usesMujoco;
-    trainingButton.dataset.tip = usesMujoco ? "Training: DAPG on the backend computer" : "Training: parallel Isaac Lab on the backend computer";
-    trainingButton.setAttribute("aria-label", trainingButton.dataset.tip);
     checkpointToolbar.hidden = usesMujoco;
     policyEvaluationControls.hidden = usesMujoco || selectedIsaacTask === "graspgen" || selectedIsaacTask === "rack_vision" || selectedIsaacTask === "rack_five" || selectedIsaacTask === "incubator" || isCellLabTask(selectedIsaacTask);
     document.querySelector<HTMLElement>("#graspVariationControls")!.hidden = usesMujoco || selectedIsaacTask !== "graspgen";
@@ -3162,9 +2685,6 @@ function updateEngineUi(): void {
     episodeResetButton.disabled = usesMujoco || !socket || socket.readyState !== WebSocket.OPEN || demoRecording;
     isaacTaskSelect.hidden = usesMujoco;
     visionSensorPanel.hidden = usesMujoco || (selectedIsaacTask !== "vision" && selectedIsaacTask !== "rack_vision");
-    selectedTrainingRun = "";
-    updateTrainingUi();
-    if (!trainingPanel.hidden) void refreshTrainingRuns();
     if (!usesMujoco) {
         void refreshCheckpoints();
         void refreshDemos();
@@ -3406,7 +2926,6 @@ async function refreshDemos(): Promise<void> {
         policyEvaluationDemos = [...availableDemos];
         if (!availableDemos.some((demo) => demo.id === selectedDemoId)) selectedDemoId = availableDemos[0]?.id ?? "";
         renderDemoLibrary();
-        renderTrainingDemoOptions();
         renderPolicyEvaluationOptions();
         void refreshCheckpointDemonstrations();
     } catch (error) {
@@ -3467,21 +2986,6 @@ function renderPolicyEvaluationOptions(): void {
     policyEvaluationLoadButton.title = !activePolicyCheckpoint
         ? "Load a trained policy first"
         : "Restore this demonstration start and pause before evaluation";
-}
-
-function renderTrainingDemoOptions(): void {
-    const selected = new Set(Array.from(trainingDemosSelect.selectedOptions, (option) => option.value));
-    const compatible = availableDemos.filter((demo) => demo.task === selectedIsaacTask);
-    trainingDemosSelect.replaceChildren(...compatible.map((demo) => {
-        const option = new Option(`${demo.name} · ${demo.steps} steps`, demo.id);
-        option.selected = selected.has(demo.id);
-        return option;
-    }));
-    trainingDemosSelect.disabled = compatible.length === 0;
-    trainingDemosSelect.title = compatible.length
-        ? "Selected demonstrations are imitated before PPO reinforcement learning starts."
-        : "No demonstrations recorded for the selected Isaac Lab task and user.";
-    trainingBcEpochs.disabled = trainingDemosSelect.selectedOptions.length === 0;
 }
 
 function demoApiPath(id: string): string {
@@ -4112,7 +3616,6 @@ for (const [inputId, valueId, unit] of [["graspVariationPosition", "graspVariati
     const input = document.getElementById(inputId) as HTMLInputElement;
     input.addEventListener("input", () => { document.getElementById(valueId)!.textContent = `±${input.value}${unit}`; });
 }
-trainingButton.addEventListener("click", () => setTrainingOpen(trainingPanel.hasAttribute("hidden")));
 demoModeButton.addEventListener("click", () => setDemoPanelOpen(demoPanel.hasAttribute("hidden")));
 demoRecordButton.addEventListener("click", startDemoRecording);
 demoStopButton.addEventListener("click", stopDemoRecording);
@@ -4131,20 +3634,6 @@ policyEvaluationVariation.addEventListener("input", () => {
 });
 policyEvaluationLoadButton.addEventListener("click", () => setPolicyEvaluationActive(!policyEvaluationActive));
 isaacDesktopButton.addEventListener("click", () => void openIsaacDesktop());
-trainingCloseButton.addEventListener("click", () => setTrainingOpen(false));
-trainingStartButton.addEventListener("click", () => void startTraining());
-trainingDemosSelect.addEventListener("change", () => {
-    trainingBcEpochs.disabled = trainingDemosSelect.selectedOptions.length === 0;
-    trainingMessage.textContent = trainingDemosSelect.selectedOptions.length
-            ? `${trainingDemosSelect.selectedOptions.length} demonstration(s) selected. PPO retains imitation guidance: exact demo starts first, then gradually increasing XY variation up to ±5 cm.`
-        : "No demonstrations selected; training will use PPO from scratch or the chosen checkpoint.";
-});
-trainingStopButton.addEventListener("click", () => void stopTraining());
-trainingCancelButton.addEventListener("click", () => void cancelTraining());
-trainingRunSelect.addEventListener("change", () => {
-    selectedTrainingRun = trainingRunSelect.value;
-    void refreshTrainingRuns(selectedTrainingRun);
-});
 checkpointLoadButton.addEventListener("click", () => void loadPolicyCheckpoint());
 checkpointMenuButton.addEventListener("click", () => setCheckpointMenuOpen(checkpointMenu.hasAttribute("hidden")));
 simulationImage.addEventListener("click", handleSimulationClick);

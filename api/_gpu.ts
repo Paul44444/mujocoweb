@@ -260,13 +260,16 @@ export function validJobToken(podName: string, supplied: string): boolean {
 
 export const PUBLIC_URL = process.env.GPU_PUBLIC_URL ?? "https://mujocoweb.vercel.app";
 export const MAX_SAVED_PER_JOB = 40;
-export const CHECKPOINT_NAME = /^model_\d+\.pt$/;
+export const CHECKPOINT_NAME = /^model_(?:\d+|bc)\.pt$/;
+/** Order of checkpoints; model_bc.pt (after imitating demonstrations, before PPO) comes first. */
+export const checkpointNumber = (name: string) => Number(name.match(/\d+/)?.[0] ?? -1);
 
 export function checkpointPath(jobId: string, name: string): string {
     return `gpu/checkpoints/${jobId}/${name}`;
 }
 
 export const metricsPath = (jobId: string) => `gpu/metrics/${jobId}.json`;
+export const imitationPath = (jobId: string) => `gpu/metrics/${jobId}.imitation.json`;
 
 /** Marks a checkpoint the user asked for: it is never thinned out. */
 export const keepPath = (jobId: string, name: string) => `gpu/checkpoints/${jobId}/${name}.keep`;
@@ -279,7 +282,7 @@ export async function savedCheckpoints(jobId: string): Promise<{ name: string; s
     return files
         .filter((item) => CHECKPOINT_NAME.test(item.name))
         .map((item) => ({ ...item, kept: names.has(`${item.name}.keep`) }))
-        .sort((a, b) => Number(a.name.match(/\d+/)?.[0]) - Number(b.name.match(/\d+/)?.[0]));
+        .sort((a, b) => checkpointNumber(a.name) - checkpointNumber(b.name));
 }
 
 
@@ -306,11 +309,15 @@ export type Session = {
     note: string | null;
 };
 
+/** What a training begins with, as signed by the home PC. */
+export type StartsFrom = { resume: string | null; demoIds: string[]; bcEpochs: number };
+
 export type Job = {
     id: string; // RunPod pod id (older single-run pods) or `<pod id>-<suffix>` for a run in a session
     podName: string;
     session?: string; // pod id of the session that runs it
     bundle?: string; // signed files of a task that is new on the home PC, waiting in the store
+    startsFrom?: StartsFrom; // checkpoint or demonstrations sent along in the bundle
     dispatched?: boolean; // handed to the pod's agent
     seed?: number;
     name: string;
@@ -453,7 +460,8 @@ export function publicJob(job: Job) {
         id: job.id, name: job.name, task: job.task, iterations: job.iterations, numEnvs: job.numEnvs,
         maxMinutes: job.maxMinutes, gpu: job.gpu, costPerHr: job.costPerHr, session: job.session ?? null,
         createdAt: job.createdAt, endedAt: job.endedAt, phase: job.phase, iteration: job.iteration,
-        reward: job.reward, note: job.note, cost: jobCost(job, now),
+        reward: job.reward, note: job.note, cost: jobCost(job, now), seed: job.seed ?? null,
+        resume: job.startsFrom?.resume ?? null, demoIds: job.startsFrom?.demoIds ?? [], bcEpochs: job.startsFrom?.bcEpochs ?? 0,
         hardDeadline: job.session ? 0 : hardDeadline(job),
     };
 }
@@ -499,13 +507,15 @@ function readRun(body: Record<string, unknown>) {
     const maxMinutes = Math.round(Number(body.maxMinutes));
     if (!(maxMinutes >= 3 && maxMinutes <= LIMITS.maxMinutes)) throw new HttpError(422, `Training time limit must be between 3 and ${LIMITS.maxMinutes} minutes.`);
     const name = String(body.name ?? "").trim().slice(0, 48) || `${task} ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
-    return { task, iterations, numEnvs, maxMinutes, name };
+    const wanted = body.seed === undefined || body.seed === null ? Number.NaN : Math.round(Number(body.seed));
+    const seed = wanted >= 0 && wanted <= 2147483647 ? wanted : Math.floor(Math.random() * 1e6);
+    return { task, iterations, numEnvs, maxMinutes, name, seed };
 }
 
 const bundlePath = (name: string) => `gpu/bundles/${name}.json`;
 
 /** Accept task files only with the home PC's signature: nobody else may run code on a rented GPU. */
-async function storeBundle(task: string, value: unknown): Promise<string> {
+async function storeBundle(task: string, value: unknown): Promise<{ name: string; startsFrom?: StartsFrom }> {
     const { payload, signature } = (value ?? {}) as { payload?: unknown; signature?: unknown };
     if (typeof payload !== "string" || typeof signature !== "string") throw new HttpError(400, "Bad task files.");
     const key = crypto.createHmac("sha256", process.env.RUNPOD_API_KEY ?? "").update("mujocoweb-task-bundle").digest();
@@ -517,7 +527,10 @@ async function storeBundle(task: string, value: unknown): Promise<string> {
     if (content.task !== task || content.created * 1000 < Date.now() - 3600_000) throw new HttpError(400, "These task files are outdated. Start the training again.");
     const name = crypto.randomBytes(12).toString("hex");
     await put(bundlePath(name), JSON.stringify(content.files), { access: "private", addRandomSuffix: false, contentType: "application/json" });
-    return name;
+    const start = content.files["cloud_input/run.json"];
+    if (!start) return { name };
+    const from = JSON.parse(Buffer.from(start, "base64").toString()) as { resume_id: string | null; demo_ids: string[]; bc_epochs: number };
+    return { name, startsFrom: { resume: from.resume_id, demoIds: from.demo_ids, bcEpochs: from.bc_epochs } };
 }
 
 /** Rent a GPU that stays on for trainings. */
@@ -594,7 +607,7 @@ export async function createJob(req: VercelRequest, store: Store): Promise<Job> 
     }
     const job: Job = {
         id: `${session.id}-${crypto.randomBytes(3).toString("hex")}`, podName: session.podName, session: session.id, dispatched: false,
-        seed: Math.floor(Math.random() * 1e6), name: run.name, task: run.task, bundle, iterations: run.iterations, numEnvs: run.numEnvs,
+        seed: run.seed, name: run.name, task: run.task, bundle: bundle?.name, startsFrom: bundle?.startsFrom, iterations: run.iterations, numEnvs: run.numEnvs,
         maxMinutes: run.maxMinutes, gpu: session.gpu, costPerHr: session.costPerHr,
         client: clientHash(req), createdAt: Date.now(), endedAt: null, phase: "queued", iteration: 0, reward: null, note: null,
     };
@@ -606,6 +619,7 @@ export async function createJob(req: VercelRequest, store: Store): Promise<Job> 
 type AgentSession = {
     phase: string; ready_at: number | null; current: string | null; idle_ends: number | null;
     queue: string[]; error: string | null; ending_reason: string | null;
+    features?: string[]; // what this agent can do beyond the first version
 };
 
 /** Ask the pod how it is doing, hand it queued trainings and (when `ping`) keep it on. Returns whether the store changed. */
@@ -629,6 +643,13 @@ export async function dispatch(store: Store, session: Session, ping = false): Pr
     if (JSON.stringify([session.phase, session.readyAt, session.current, session.idleEnds, session.note]) !== before) changed = true;
     if (live.phase === "ending" || live.phase === "failed") return changed;
     for (const job of store.jobs.filter((item) => item.session === session.id && !item.dispatched && !item.endedAt).reverse()) {
+        if (job.startsFrom && !live.features?.includes("start_from")) {
+            // An older agent would ignore the checkpoint and silently train from scratch.
+            Object.assign(job, { phase: "failed", endedAt: now, note: "This GPU was rented before trainings could start from a checkpoint or demonstrations. Give it back and rent it again." });
+            if (job.bundle) await del(bundlePath(job.bundle)).catch(() => undefined);
+            changed = true;
+            continue;
+        }
         let files: Record<string, string> | undefined;
         if (job.bundle) {
             const stored = await get(bundlePath(job.bundle), { access: "private", useCache: false }).catch(() => null);
