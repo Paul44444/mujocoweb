@@ -3806,8 +3806,20 @@ function endCameraDrag(event: PointerEvent): void {
     }
 }
 
+/** False on the empty margins that the picture leaves inside its box. */
+function isOnPicture(event: MouseEvent): boolean {
+    const {naturalWidth, naturalHeight} = simulationImage;
+    // With the editor or log open the picture covers the whole box.
+    if (!naturalWidth || !naturalHeight || getComputedStyle(simulationImage).objectFit !== "contain") return true;
+    const rect = simulationImage.getBoundingClientRect();
+    const scale = Math.min(rect.width / naturalWidth, rect.height / naturalHeight);
+    return Math.abs(event.clientX - (rect.left + rect.width / 2)) <= naturalWidth * scale / 2
+        && Math.abs(event.clientY - (rect.top + rect.height / 2)) <= naturalHeight * scale / 2;
+}
+
 function zoomCamera(event: WheelEvent): void {
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    if (!isOnPicture(event)) return; // the page scrolls as usual
     event.preventDefault();
     sendSimulationCommand({type: "camera_zoom", delta: Math.sign(event.deltaY)});
 }
