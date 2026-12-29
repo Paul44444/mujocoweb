@@ -511,7 +511,8 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         const learn = `start:${item.source}:${item.task}`;
         const startup = expected(learn, 30);
         const starting = (from: number): Wait => ({ title: `Starting “${item.name}”`,
-            reason: "Isaac Sim is starting and building the scene; the curve begins with the first iteration.", since: from, seconds: startup, learn });
+            reason: item.task === MUJOCO.id ? "The trainer loads the reference policy and simulates the first trajectories; the curve begins with the first iteration."
+                : "Isaac Sim is starting and building the scene; the curve begins with the first iteration.", since: from, seconds: startup, learn });
         if (item.source === "local") return starting(Math.min(Date.now(), item.createdAt));
         const job = cloudJobs.find((candidate) => candidate.id === item.id);
         const detail = cloudDetails.get(item.id);
@@ -1118,7 +1119,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 last && `reward ${formatValue(last.reward)}`, last?.loss != null && `value loss ${formatValue(last.loss)}`,
                 info.envs && `${info.envs} envs`, info.trajectories && `${info.trajectories} trajectories of ${info.horizon} steps`, info.seed != null && `seed ${info.seed}`];
             box.append(title, el("div", "", numbers.filter(Boolean).join(" · ")));
-            if (info.resume) box.append(el("div", "", `Continues ${resumeText(info.resume, series)}`));
+            if (info.resume) box.append(el("div", "", `Continues ${resumeText(info.resume, series)}. The policy keeps what it learned; the curve still starts low because only short episodes have finished at first.`));
             if (info.demos) box.append(el("div", "", `Began by imitating ${info.demos} demonstration${info.demos === 1 ? "" : "s"}${info.bcEpochs ? ` for ${info.bcEpochs} epochs` : ""}`));
             const test = info.imitation?.bc_validation, guided = info.imitation?.demo_ppo;
             if (test?.ee_rmse_m != null) box.append(el("div", "", `Imitation tested in the simulation: gripper ${(test.ee_rmse_m * 100).toFixed(2)} cm off the demonstration, lift ${test.lifted ? "successful" : "not yet successful"} (${test.steps} of ${test.demo_steps} steps)`));
