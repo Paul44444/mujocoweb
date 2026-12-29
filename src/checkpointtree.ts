@@ -12,7 +12,9 @@ export type TreeRun = {
     listed: boolean; // still known to the run list (a RunPod job may have been forgotten)
     playable: boolean; trainable: boolean;
 };
-export type TreeData = { runs: TreeRun[]; names: Record<string, string>; moved: Record<string, [number, number]>; note?: string };
+export type TreeData = { runs: TreeRun[]; names: Record<string, string>; moved: Record<string, [number, number]>; note?: string;
+    /** Every tree with a continued run, the one shown included: where it begins and what to call it. */
+    trees: { root: string; label: string }[] };
 export type TreeDeps = {
     /** All runs that belong to the family of this checkpoint. */
     load(id: string): Promise<TreeData>;
@@ -23,6 +25,14 @@ export type TreeDeps = {
     format(value: number): string;
 };
 
+export function rootOf(runs: Map<string, TreeRun>, id: string): string {
+    let root = id.split("/")[0];
+    for (const seen = new Set<string>(); !seen.has(root);) {
+        seen.add(root);
+        root = runs.get(root)?.parent?.split("/")[0] ?? root;
+    }
+    return root;
+}
 /** The runs connected with one run through continued checkpoints, in either direction. */
 export function familyOf(runs: TreeRun[], id: string): TreeRun[] {
     const byId = new Map(runs.map((run) => [run.id, run]));
@@ -31,11 +41,7 @@ export function familyOf(runs: TreeRun[], id: string): TreeRun[] {
         const parent = run.parent?.split("/")[0];
         if (parent) children.set(parent, [...(children.get(parent) ?? []), run.id]);
     }
-    let root = id.split("/")[0];
-    for (const seen = new Set<string>(); !seen.has(root);) {
-        seen.add(root);
-        root = byId.get(root)?.parent?.split("/")[0] ?? root;
-    }
+    const root = rootOf(byId, id);
     const family: TreeRun[] = [], open = [root], done = new Set<string>();
     while (open.length) {
         const next = open.shift()!;
@@ -72,7 +78,7 @@ function button(className: string, text: string, tip: string, action: () => void
 }
 
 export function initCheckpointTree(deps: TreeDeps): { open(id: string): void } {
-    let data: TreeData = { runs: [], names: {}, moved: {} };
+    let data: TreeData = { runs: [], names: {}, moved: {}, trees: [] };
     let nodes: Node[] = [];
     let selected = "";
     let zoom = 1;
@@ -111,7 +117,10 @@ export function initCheckpointTree(deps: TreeDeps): { open(id: string): void } {
     });
     const close = button("ct-close", "✕", "Close (Esc)", () => hide());
     close.setAttribute("aria-label", "Close the checkpoint tree");
-    tools.append(all, tidy, button("secondary-button", "−", "Zoom out", () => setZoom(zoom / 1.25)), zoomText,
+    const picker = el("select", "tp-select ct-picker");
+    picker.setAttribute("aria-label", "Which tree to show");
+    picker.addEventListener("change", () => open(`${picker.value}/`));
+    tools.append(picker, all, tidy, button("secondary-button", "−", "Zoom out", () => setZoom(zoom / 1.25)), zoomText,
         button("secondary-button", "+", "Zoom in", () => setZoom(zoom * 1.25)), button("secondary-button", "Fit", "Show the whole tree", () => fit()), close);
     head.append(title, tools);
     const status = el("div", "ct-status");
@@ -459,6 +468,9 @@ export function initCheckpointTree(deps: TreeDeps): { open(id: string): void } {
             data = next;
             if (first || next.note) status.replaceChildren(...(next.note ? [el("span", "ct-error", next.note)] : []));
             if (!changed) return;
+            const root = rootOf(new Map(data.runs.map((run) => [run.id, run])), data.runs[0]?.id ?? id);
+            picker.replaceChildren(...data.trees.map((item) => new Option(item.label, item.root)));
+            picker.value = root;
             layout();
             if (first) {
                 fit();
@@ -476,26 +488,25 @@ export function initCheckpointTree(deps: TreeDeps): { open(id: string): void } {
             if (mine === round && first) status.replaceChildren(el("span", "ct-error", error instanceof Error ? error.message : "The tree could not be loaded."));
         }
     }
-    return {
-        open(id: string): void {
-            returnTo = document.activeElement as HTMLElement | null;
-            const app = document.querySelector<HTMLElement>("#app");
-            if (app) app.inert = true;
-            data = { runs: [], names: {}, moved: {} };
-            nodes = [];
-            selected = id;
-            shown.clear();
-            shown.add(id);
-            expanded.clear();
-            cards.replaceChildren();
-            lines.replaceChildren();
-            detail.replaceChildren();
-            overlay.hidden = false;
-            close.focus({ preventScroll: true });
-            void refresh(id, true);
-            window.clearInterval(timer);
-            // A running training adds checkpoints while the tree is open.
-            timer = window.setInterval(() => { if (!busy && document.visibilityState === "visible" && data.runs.some((run) => run.live)) void refresh(id, false); }, 8000);
-        },
-    };
+    function open(id: string): void {
+        if (overlay.hidden) returnTo = document.activeElement as HTMLElement | null;
+        const app = document.querySelector<HTMLElement>("#app");
+        if (app) app.inert = true;
+        data = { runs: [], names: {}, moved: {}, trees: [] };
+        nodes = [];
+        selected = id;
+        shown.clear();
+        shown.add(id);
+        expanded.clear();
+        cards.replaceChildren();
+        lines.replaceChildren();
+        detail.replaceChildren();
+        overlay.hidden = false;
+        close.focus({ preventScroll: true });
+        void refresh(id, true);
+        window.clearInterval(timer);
+        // A running training adds checkpoints while the tree is open.
+        timer = window.setInterval(() => { if (!busy && document.visibilityState === "visible" && data.runs.some((run) => run.live)) void refresh(id, false); }, 8000);
+    }
+    return { open };
 }

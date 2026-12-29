@@ -3322,3 +3322,4 @@ button.ct-card.dragging { cursor: grabbing; box-shadow: 0 10px 26px rgba(0, 0, 0
     .ct-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 45%); }
     .ct-detail { border-left: 0; border-top: 1px solid #27272a; }
 }
+.ct-picker { max-width: 320px; }

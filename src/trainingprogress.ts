@@ -4,7 +4,7 @@
 // with one click.
 
 import { captureEvent } from "./analytics";
-import { familyOf, initCheckpointTree, type TreeCheckpoint, type TreeRun } from "./checkpointtree";
+import { familyOf, initCheckpointTree, rootOf, type TreeCheckpoint, type TreeRun } from "./checkpointtree";
 import { icon } from "./icons";
 import { isaacTasks, onIsaacTasks } from "./isaactasks";
 import type { Ahead, CloudAdapter, CloudJob, CloudSession, Imitation } from "./cloud";
@@ -1201,6 +1201,13 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                     demonstrations: stub.info.demos, checkpoints: [], listed: true, playable: true, trainable: trainable.has(job.task) });
             }
             const family = familyOf(runs, id);
+            const byId = new Map(runs.map((run) => [run.id, run])), groups = new Map<string, TreeRun[]>();
+            for (const run of runs) { const root = rootOf(byId, run.id); groups.set(root, [...(groups.get(root) ?? []), run]); }
+            const shownRoot = rootOf(byId, id);
+            const trees = [...groups].filter(([root, members]) => members.length > 1 || root === shownRoot)
+                .map(([root, members]) => ({ root, newest: Math.max(...members.map((run) => run.startedAt)), first: byId.get(root) ?? members[0], count: members.length }))
+                .sort((a, b) => b.newest - a.newest)
+                .map(({ root, first, count }) => ({ root, label: `${first.name} · ${taskName(first.task)} · ${count} run${count === 1 ? "" : "s"}` }));
             // What a RunPod run has saved is only known to the website; ask for the runs in this tree.
             await Promise.all(family.filter((run) => jobs.has(run.id)).map(async (run) => {
                 const job = jobs.get(run.id)!;
@@ -1215,7 +1222,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 });
             }));
             setOwnNames(stored.names);
-            return { runs: family, names: { ...stored.names }, moved: stored.moved, note: offline ? "The home PC cannot be reached, so only RunPod runs are shown and changes cannot be saved." : undefined };
+            return { trees, runs: family, names: { ...stored.names }, moved: stored.moved, note: offline ? "The home PC cannot be reached, so only RunPod runs are shown and changes cannot be saved." : undefined };
         },
         async save(change) {
             const saved = await deps.request<{ names: Record<string, string> }>("/checkpoint-notes", { method: "POST", body: JSON.stringify(change) });
