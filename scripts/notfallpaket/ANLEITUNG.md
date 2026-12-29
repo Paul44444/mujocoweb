@@ -36,9 +36,8 @@ funktionieren). Ohne GPU läuft nur MuJoCo, auf der CPU.
 
 Das Skript darf mehrfach laufen; was schon erledigt ist, wird übersprungen.
 
-Der Assistent braucht zum Bauen und Ändern von Code danach einmal ein neues Passwort: im Terminal
-`touch ~/.local/share/mujocoweb-builder/allow-setup` ausführen und auf der
-Website im Assistenten unter „Sign in“ ein Passwort festlegen.
+Die Website fragt danach in jedem Browser einmal nach dem Passwort. Es ist
+dasselbe wie bei der AIbot-Website und muss nicht neu festgelegt werden.
 
 ## Wenn der alte PC wieder läuft
 

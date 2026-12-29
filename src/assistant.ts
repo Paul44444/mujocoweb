@@ -1,7 +1,8 @@
 // The assistant: a Claude agent on the simulation PC that can do on this website what a person can,
-// and, after the owner has signed in once in this browser, also build environments and change code.
+// and also build environments and change code. The website's password (gate.ts) is all it needs.
 // It works on the PC, so a conversation goes on while this page is closed.
 
+import { passwordNeeded, siteToken } from "./gate";
 import { markdown } from "./markdown";
 import { waitMeter } from "./waitmeter";
 
@@ -17,10 +18,10 @@ type AssistantEvent = {
 type Activity = {title: string; reason: string; since: number; seconds: number | null; detail: string};
 type BrowserCall = {id: string; action: string; args: Record<string, unknown>};
 type Update = {
-    running: boolean; cost: number; model: string | null; now: number; live: string; activity: Activity | null; sign_in: boolean;
+    running: boolean; cost: number; model: string | null; now: number; live: string; activity: Activity | null;
     events: AssistantEvent[]; browser: BrowserCall | null;
 };
-type Status = {configured: boolean; setup_open: boolean; signed_in: boolean; claude_ready: boolean};
+type Status = {claude_ready: boolean};
 type Conversation = {id: string; title: string; cost?: number; running?: boolean};
 type Snapshot = {folder: string; commit: string; time: number; label: string};
 type Model = {id: string; label: string; hint: string};
@@ -38,9 +39,7 @@ export type AssistantOptions = {
     screenshot: () => Promise<string | null>;
 };
 
-const TOKEN_KEY = "mujocoweb-builder-token";
 const SESSION_KEY = "mujocoweb-assistant-conversation";
-const OWN_KEY = "mujocoweb-assistant-conversations"; // conversations started in this browser
 const MODEL_KEY = "mujocoweb-assistant-model";
 const EXAMPLES = [
     "Create a new task where a robot arm stacks two cubes, train it and show me the result",
@@ -65,9 +64,6 @@ function button(className: string, text: string, action: () => void): HTMLButton
     node.type = "button";
     node.addEventListener("click", action);
     return node;
-}
-function stored<T>(key: string, fallback: T): T {
-    try { return JSON.parse(localStorage.getItem(key) ?? "") as T; } catch { return fallback; }
 }
 function keep(key: string, value: string): void {
     try { if (value) localStorage.setItem(key, value); else localStorage.removeItem(key); } catch { /* private mode */ }
@@ -97,9 +93,8 @@ function toolLine(tool: string, detail: string): string {
     return text("query") || detail;
 }
 
-export function initAssistant(options: AssistantOptions): {show: () => void} {
+export function initAssistant(options: AssistantOptions): {show: () => void; entered: () => void} {
     const {root} = options;
-    let token = localStorage.getItem(TOKEN_KEY) ?? "";
     let sessionId = localStorage.getItem(SESSION_KEY) ?? "";
     let status: Status | null = null;
     let models: Model[] = [];
@@ -131,8 +126,6 @@ export function initAssistant(options: AssistantOptions): {show: () => void} {
     liveBubble.hidden = true;
     const activityBox = element("div", "as-activity");
     activityBox.hidden = true;
-    const signIn = element("div", "as-signin");
-    signIn.hidden = true;
     const form = element("form", "builder-form");
     const input = element("textarea");
     input.rows = 2;
@@ -149,13 +142,13 @@ export function initAssistant(options: AssistantOptions): {show: () => void} {
     const footer = element("div", "as-footer");
     const modelSelect = element("select", "as-model");
     modelSelect.setAttribute("aria-label", "AI model");
-    const access = button("as-access", "", () => { if (status?.signed_in) return; signIn.hidden = !signIn.hidden; if (!signIn.hidden) renderSignIn(); });
-    footer.append(modelSelect, access);
+    footer.append(modelSelect);
 
     async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
         const headers: Record<string, string> = {"Content-Type": "application/json"};
-        if (token) headers.Authorization = `Bearer ${token}`;
+        if (siteToken()) headers.Authorization = `Bearer ${siteToken()}`;
         const response = await fetch(options.url(`/api/builder${path}`), {...init, headers, cache: "no-store"});
+        if (response.status === 401) passwordNeeded();
         if (!response.ok) {
             let message = `Request failed (${response.status}).`;
             try {
@@ -168,72 +161,15 @@ export function initAssistant(options: AssistantOptions): {show: () => void} {
     }
     const post = <T>(path: string, body: unknown = {}): Promise<T> => api<T>(path, {method: "POST", body: JSON.stringify(body)});
 
-    // -- Sign-in ------------------------------------------------------------
-    function renderAccess(): void {
-        access.textContent = status?.signed_in ? "✓ Signed in: may build and change code" : "Sign in to let it build and change code";
-        access.classList.toggle("on", Boolean(status?.signed_in));
-        access.disabled = Boolean(status?.signed_in);
-        menuList.replaceChildren(
-            button("", "New conversation", () => { menu.open = false; choose(""); input.focus(); }),
-            ...(status?.signed_in ? [
-                button("", "Backups", () => { menu.open = false; backups.hidden = !backups.hidden; if (!backups.hidden) void renderBackups(backups); }),
-                button("", "Restart backend", () => void restartBackend(menuList.children[2] as HTMLButtonElement)),
-                button("", "Sign out", () => void signOut()),
-            ] : []),
-        );
-    }
-    function renderSignIn(error = "", go = false): void {
-        const setup = !status?.configured && status?.setup_open;
-        signIn.hidden = false;
-        signIn.dataset.go = go || signIn.dataset.go === "1" ? "1" : "";
-        const box = element("form");
-        const field = element("input", "builder-password");
-        field.type = "password";
-        field.placeholder = setup ? "Choose a password (8+ characters)" : "Password";
-        field.setAttribute("aria-label", "Password");
-        field.autocomplete = setup ? "new-password" : "current-password";
-        field.required = true;
-        const submit = element("button", "builder-primary", setup ? "Set password" : "Sign in");
-        submit.type = "submit";
-        const row = element("div", "as-signin-row");
-        row.append(field, submit);
-        box.append(element("strong", "", "Owner sign-in"),
-            element("p", "", "Building environments and changing code runs commands on the simulation PC, so only its owner may start that. Once per browser."), row);
-        if (error) box.append(element("p", "builder-error", error));
-        box.addEventListener("submit", (event) => {
-            event.preventDefault();
-            submit.disabled = true;
-            void (async () => {
-                try {
-                    token = (await post<{token: string}>(setup ? "/setup" : "/login", {password: field.value})).token;
-                    keep(TOKEN_KEY, token);
-                    const go = signIn.dataset.go === "1";
-                    signIn.hidden = true;
-                    signIn.dataset.go = "";
-                    await refreshStatus();
-                    if (go && sessionId) await send("I have signed in. Please continue.");
-                } catch (caught) {
-                    renderSignIn(caught instanceof Error ? caught.message : "That did not work.");
-                }
-            })();
-        });
-        signIn.replaceChildren(box);
-    }
-    async function signOut(): Promise<void> {
-        await post("/logout").catch(() => undefined);
-        token = "";
-        keep(TOKEN_KEY, "");
-        backups.hidden = true;
-        choose("");
-        await refreshStatus();
-    }
+    menuList.append(
+        button("", "New conversation", () => { menu.open = false; choose(""); input.focus(); }),
+        button("", "Backups", () => { menu.open = false; backups.hidden = !backups.hidden; if (!backups.hidden) void renderBackups(backups); }),
+        button("", "Restart backend", () => void restartBackend(menuList.children[2] as HTMLButtonElement)),
+    );
     async function refreshStatus(): Promise<void> {
-        status = await api<Status>("/status");
-        if (!status.signed_in && token) { token = ""; keep(TOKEN_KEY, ""); }
-        const own = stored<Conversation[]>(OWN_KEY, []);
-        const remote = status.signed_in ? (await api<{sessions: Conversation[]}>("/sessions").catch(() => ({sessions: []}))).sessions : [];
-        conversations = [...remote, ...own.filter((item) => !remote.some((other) => other.id === item.id))];
-        renderAccess();
+        let list: {sessions: Conversation[]};
+        [status, list] = await Promise.all([api<Status>("/status"), api<{sessions: Conversation[]}>("/sessions")]);
+        conversations = list.sessions;
         renderConversations();
     }
 
@@ -251,8 +187,6 @@ export function initAssistant(options: AssistantOptions): {show: () => void} {
         lastEvent = -1;
         lastToolLine = null;
         costLabel.textContent = "";
-        signIn.hidden = true;
-        signIn.dataset.go = "";
         feed.replaceChildren(liveBubble);
         showLive("");
         showActivity(null, 0);
@@ -261,7 +195,6 @@ export function initAssistant(options: AssistantOptions): {show: () => void} {
         else renderWelcome();
     }
     function forget(id: string): void {
-        keep(OWN_KEY, JSON.stringify(stored<Conversation[]>(OWN_KEY, []).filter((item) => item.id !== id)));
         conversations = conversations.filter((item) => item.id !== id);
         renderConversations();
     }
@@ -376,7 +309,6 @@ export function initAssistant(options: AssistantOptions): {show: () => void} {
             showActivity(result.running ? result.activity : null, Date.now() - result.now * 1000);
             if (result.cost) costLabel.textContent = `≈ $${result.cost < 0.1 ? result.cost.toFixed(3) : result.cost.toFixed(2)}`;
             if (first && result.model && models.some((model) => model.id === result.model)) modelSelect.value = result.model;
-            if (result.sign_in && !status?.signed_in && signIn.dataset.go !== "1") renderSignIn("", true);
             if (nearBottom || first) feed.scrollTop = feed.scrollHeight;
             setRunning(result.running);
             if (result.browser) void perform(result.browser);
@@ -384,10 +316,7 @@ export function initAssistant(options: AssistantOptions): {show: () => void} {
         } catch (caught) {
             if (id !== sessionId) return;
             if (caught instanceof HttpError && caught.status === 401) {
-                if (!opened) return;
-                choose("");
-                feed.prepend(element("div", "builder-error", "This conversation belongs to the owner. Sign in to open it."));
-                renderSignIn();
+                return; // the page asks for the password; show() goes on afterwards
             } else if (caught instanceof HttpError && caught.status === 404) {
                 forget(id);
                 choose("");
@@ -407,11 +336,8 @@ export function initAssistant(options: AssistantOptions): {show: () => void} {
         try {
             const result = await post<{session_id: string}>("/run", {prompt, session_id: sessionId || null, model: modelSelect.value || null, page: options.page()});
             if (input.value.trim() === prompt) input.value = "";
-            signIn.hidden = true;
-            signIn.dataset.go = "";
             if (result.session_id !== sessionId) {
                 const item = {id: result.session_id, title: prompt.split("\n")[0].slice(0, 80)};
-                keep(OWN_KEY, JSON.stringify([item, ...stored<Conversation[]>(OWN_KEY, [])].slice(0, 30)));
                 conversations.unshift(item);
                 sessionId = item.id;
                 keep(SESSION_KEY, sessionId);
@@ -425,7 +351,6 @@ export function initAssistant(options: AssistantOptions): {show: () => void} {
         } catch (caught) {
             feed.insertBefore(element("div", "builder-error", caught instanceof HttpError ? caught.message : "The simulation PC did not answer. Your message is still in the field; please try again."), liveBubble);
             feed.scrollTop = feed.scrollHeight;
-            if (caught instanceof HttpError && (caught.status === 401 || (caught.status === 429 && status?.configured))) renderSignIn();
         } finally {
             sending = false;
             sendButton.disabled = false;
@@ -539,7 +464,8 @@ export function initAssistant(options: AssistantOptions): {show: () => void} {
             modelSelect.replaceChildren(...models.map((model) => { const option = new Option(model.label, model.id); option.title = model.hint; return option; }));
             const wanted = localStorage.getItem(MODEL_KEY);
             modelSelect.value = models.some((model) => model.id === wanted) ? wanted! : list.default;
-        } catch {
+        } catch (caught) {
+            if (caught instanceof HttpError && caught.status === 401) return; // the page asks for the password
             const box = element("div", "builder-welcome");
             box.append(element("strong", "", "The simulation PC is not reachable"),
                 element("p", "", "The assistant works on the simulation PC, which seems to be off or restarting. The quick chat answers questions without it."),
@@ -548,7 +474,7 @@ export function initAssistant(options: AssistantOptions): {show: () => void} {
             return;
         }
         opened = true;
-        root.replaceChildren(toolbar, backups, feed, activityBox, signIn, form, footer);
+        root.replaceChildren(toolbar, backups, feed, activityBox, form, footer);
         if (!status?.claude_ready) feed.append(element("div", "builder-error", "Claude is not configured on the simulation PC (ANTHROPIC_API_KEY)."));
         choose(sessionId);
         input.focus();
@@ -559,5 +485,9 @@ export function initAssistant(options: AssistantOptions): {show: () => void} {
         if (opened) return;
         void options.refreshBackend().then(() => api<Update>(`/sessions/${sessionId}?after=99999999`)).then((result) => { if (result.running) void show(); }).catch(() => undefined);
     }, 2500);
-    return {show: () => void show()};
+    return {
+        show: () => void show(),
+        /** The password was entered. */
+        entered: () => { if (opened) choose(sessionId); else if (options.root.isConnected && !options.root.hidden && options.root.childElementCount) void show(); },
+    };
 }

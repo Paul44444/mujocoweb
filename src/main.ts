@@ -5,6 +5,7 @@ import {defaultHighlightStyle, syntaxHighlighting} from "@codemirror/language";
 import {EditorState} from "@codemirror/state";
 import {EditorView, keymap} from "@codemirror/view";
 import {captureEvent, initializeAnalytics} from "./analytics";
+import { initGate } from "./gate";
 import {initAssistant} from "./assistant";
 import {clickControl, listControls, setControl} from "./pagecontrol";
 import {cloudJobDetail, initCloud} from "./cloud";
@@ -2468,6 +2469,7 @@ const assistant = initAssistant({
         set: ({ref, value}) => setControl(ref, value),
     },
 });
+initGate({page: document.querySelector<HTMLElement>("#app")!, url: backendHttpUrl, refreshBackend: refreshPublishedBackendUrl, entered: assistant.entered});
 function setAssistantMode(mode: "chat" | "builder"): void {
     const builder = mode === "builder";
     aiAssistantPanel.classList.toggle("builder-mode", builder);
