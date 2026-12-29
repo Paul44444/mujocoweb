@@ -631,7 +631,13 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             run.innerHTML = icon("pin");
             run.append(el("span", "", query));
             run.setAttribute("aria-pressed", String(query === activeQuery));
-            run.dataset.tip = query === activeQuery ? `${query} — click to show all runs again` : query;
+            // The tooltip would cover the next button, so it only appears when the text is cut off.
+            const showCut = () => {
+                const text = run.lastElementChild!;
+                if (text.scrollHeight > text.clientHeight + 1) run.dataset.tip = query; else delete run.dataset.tip;
+            };
+            run.addEventListener("pointerover", showCut);
+            run.addEventListener("focusin", showCut);
             run.addEventListener("click", () => {
                 if (query === activeQuery) { clearSearch(); return; }
                 searchInput.value = query;
