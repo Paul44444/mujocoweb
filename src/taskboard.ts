@@ -46,6 +46,10 @@ const MUJOCO_ROWS: Row[] = [
 const STORAGE_KEY = "mjw-task-load-seconds-v2"; // v2: warm in-process Isaac switching
 const OWNER_TOKEN_KEY = "mujocoweb-gpu-token"; // same owner sign-in as the Cloud GPU panel
 
+// Pictures that come with the website: src/assets/thumbnails/<engine>/<task>.jpg.
+// One saved from the live view by the owner takes precedence.
+const BUILT_IN_THUMBS = import.meta.glob<string>("./assets/thumbnails/*/*.jpg", {eager: true, query: "?url", import: "default"});
+
 const ownerToken = () => { try { return localStorage.getItem(OWNER_TOKEN_KEY) || ""; } catch { return ""; } };
 
 // Crop the live frame to 16:9 and shrink it to a small JPEG.
@@ -172,11 +176,14 @@ export function initTaskBoard(options: {
                   const isActive = active.engine === tile.engine && active.task === tile.task;
                   const isLoading = loading?.key === key;
                   const known = measured()[key] !== undefined;
+                  const picture = thumbs[key]
+                      ? `/api/thumbnails?key=${encodeURIComponent(key)}&v=${thumbs[key]}`
+                      : BUILT_IN_THUMBS[`./assets/thumbnails/${tile.engine}/${tile.task}.jpg`];
                   const cls = ["task-tile", tile.basedOn ? "variant" : "", isActive ? "active" : "", isLoading ? "loading" : ""].join(" ");
                   return `<button type="button" class="${cls}" data-engine="${tile.engine}" data-task="${tile.task}" ${loading && !isLoading ? "disabled" : ""}
                       data-tip="${escapeHtml(isActive ? "Currently loaded" : `Load ${tile.title} · about ${fmt(estimateFor(tile))}${known ? " (measured last time)" : ""}`)}">
-                    <span class="task-tile-thumb">${thumbs[key]
-                        ? `<img src="/api/thumbnails?key=${encodeURIComponent(key)}&v=${thumbs[key]}" alt="" loading="lazy" decoding="async" />`
+                    <span class="task-tile-thumb">${picture
+                        ? `<img src="${picture}" alt="" loading="lazy" decoding="async" />`
                         : `<span class="task-tile-nothumb">No preview yet</span>`}
                       ${isActive && options.captureFrame && ownerToken() ? `<span class="task-tile-snap" role="button" tabindex="0" data-snap="1" data-tip="Save the current live frame as this task's thumbnail">📷</span>` : ""}
                     </span>
