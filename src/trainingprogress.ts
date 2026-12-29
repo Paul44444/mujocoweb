@@ -51,6 +51,7 @@ type Series = {
 // Categorical slots 1–4, dark steps (validated on the panel surface #121216).
 const COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05"];
 const MAX_COMPARE = COLORS.length;
+const PINS_KEY = "mujocoweb-run-searches";
 const LIVE = new Set(["starting", "training", "paused", "booting", "isaac", "behavior_cloning"]);
 const trainableTasks = () => isaacTasks().filter((task) => task.trainable);
 const ENV_CHOICES = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
@@ -173,11 +174,18 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     searchClear.hidden = true;
     searchClear.dataset.tip = "Show all runs again";
     searchClear.setAttribute("aria-label", "Clear the search");
-    searchForm.append(searchButton, searchInput, searchClear);
+    const searchPin = el("button", "tp-search-pin");
+    searchPin.type = "button";
+    searchPin.innerHTML = icon("pin");
+    searchForm.append(searchButton, searchInput, searchPin, searchClear);
+    // Searches kept as buttons (in this browser), so they need not be typed again.
+    const pinBar = el("div", "tp-pins");
+    pinBar.setAttribute("role", "group");
+    pinBar.setAttribute("aria-label", "Saved searches");
     const searchStatus = el("div", "tp-search-status");
     searchStatus.setAttribute("aria-live", "polite");
     const runColumn = el("div", "tp-side");
-    runColumn.append(searchForm, searchStatus, runList);
+    runColumn.append(searchForm, pinBar, searchStatus, runList);
     const chartWrap = el("div", "tp-chart");
     const chart = svg("svg", { viewBox: "0 0 760 292", role: "img" });
     let chartWidth = 760;
@@ -278,6 +286,14 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     let filter = "";
     let hits: Set<string> | null = null; // result of the AI search; null = no search
     let searchRound = 0;
+    let activeQuery = ""; // the search that is running or shown
+    let pinned: string[] = [];
+    try {
+        const stored: unknown = JSON.parse(localStorage.getItem(PINS_KEY) ?? "[]");
+        if (Array.isArray(stored)) pinned = stored.filter((item): item is string => typeof item === "string");
+    } catch { /* no saved searches */ }
+    // The same search over unchanged runs is answered at once, so switching between buttons is free.
+    const answers = new Map<string, { at: number; runs: string; matches: number[]; note?: string }>();
     const found = new Map<string, Series>(); // older local runs a search brought up
     let initialised = false;
     let lastActiveKey: string | null = null;
@@ -592,19 +608,56 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     function showRun(key: string, task: string): void {
         if (hits) { hits.add(key); if (filter && filter !== task) filter = ""; } else filter = task;
     }
+    function setPinned(query: string, keep: boolean): void {
+        pinned = keep ? [...pinned.filter((item) => item !== query), query] : pinned.filter((item) => item !== query);
+        try { localStorage.setItem(PINS_KEY, JSON.stringify(pinned)); } catch { /* kept until the page is closed */ }
+        renderPins();
+    }
+    function renderPins(): void {
+        const typed = searchInput.value.trim();
+        const isPinned = pinned.includes(typed);
+        searchPin.hidden = !typed;
+        searchPin.classList.toggle("active", isPinned);
+        searchPin.setAttribute("aria-pressed", String(isPinned));
+        searchPin.dataset.tip = isPinned ? "Remove the button for this search" : "Keep this search as a button";
+        searchPin.setAttribute("aria-label", searchPin.dataset.tip);
+        searchClear.hidden = !typed && !activeQuery;
+        pinBar.hidden = !pinned.length;
+        pinBar.replaceChildren(...pinned.map((query) => {
+            const chip = el("span", `tp-pin${query === activeQuery ? " active" : ""}`);
+            const run = el("button", "tp-pin-run", query);
+            run.type = "button";
+            run.setAttribute("aria-pressed", String(query === activeQuery));
+            run.dataset.tip = query === activeQuery ? `${query} — click to show all runs again` : query;
+            run.addEventListener("click", () => {
+                if (query === activeQuery) { clearSearch(); return; }
+                searchInput.value = query;
+                void searchRuns(query);
+            });
+            const remove = el("button", "tp-pin-remove", "✕");
+            remove.type = "button";
+            remove.dataset.tip = "Remove this button";
+            remove.setAttribute("aria-label", `Remove the saved search “${query}”`);
+            remove.addEventListener("click", () => setPinned(query, false));
+            chip.append(run, remove);
+            return chip;
+        }));
+    }
     function clearSearch(): void {
         searchRound += 1;
+        activeQuery = "";
         hits = null;
         searchInput.value = "";
-        searchClear.hidden = true;
         searchStatus.replaceChildren();
+        renderPins();
         for (const key of found.keys()) if (!checked.has(key)) found.delete(key);
         render();
     }
     async function searchRuns(query: string): Promise<void> {
         const round = ++searchRound;
         const since = Date.now();
-        searchClear.hidden = false;
+        activeQuery = query;
+        renderPins();
         const wait = (count: number | null) => searchStatus.replaceChildren(waitMeter({ title: "AI search",
             reason: count === null ? "Collecting all runs, including the older ones." : `Claude Opus is going through ${count} runs.`,
             since, seconds: expected("search:runs", 6) }));
@@ -630,11 +683,18 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                     parallel_envs: job.numEnvs, last_reward: job.reward ?? undefined, cost_dollars: Math.round(job.cost * 1000) / 1000 } })),
             ].sort((a, b) => b.at - a.at);
             if (!newestFirst.length) throw new Error(offline ? "The home PC cannot be reached and there are no RunPod runs to search." : "There are no runs to search yet.");
-            wait(newestFirst.length);
-            const response = await fetch("/api/assistant/chat", { method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ mode: "runs", query, now: time(Date.now()), runs: newestFirst.map((item) => item.record) }) });
-            const result = await response.json().catch(() => ({})) as { matches?: number[]; note?: string; detail?: string };
-            if (!response.ok || !result.matches) throw new Error(result.detail ?? `The AI search failed (${response.status}).`);
+            const records = newestFirst.map((item) => item.record), runs = JSON.stringify(records);
+            let result = answers.get(query);
+            const fresh = !result || result.runs !== runs || Date.now() - result.at > 10 * 60 * 1000 || new Date(result.at).getDate() !== new Date().getDate();
+            if (!result || fresh) {
+                wait(newestFirst.length);
+                const response = await fetch("/api/assistant/chat", { method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ mode: "runs", query, now: time(Date.now()), runs: records }) });
+                const answer = await response.json().catch(() => ({})) as { matches?: number[]; note?: string; detail?: string };
+                if (!response.ok || !answer.matches) throw new Error(answer.detail ?? `The AI search failed (${response.status}).`);
+                result = { at: Date.now(), runs, matches: answer.matches, note: answer.note };
+                answers.set(query, result);
+            }
             if (round !== searchRound) return;
             const keys = result.matches.map((n) => newestFirst[n].key);
             // Runs too old for the normal list are fetched with their curves.
@@ -643,7 +703,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 found.set(key, localSeries(await deps.request<LocalRun>(`/runs/${encodeURIComponent(key.slice("local:".length))}`)));
             }));
             if (round !== searchRound) return;
-            learnDuration("search:runs", (Date.now() - since) / 1000);
+            if (fresh) learnDuration("search:runs", (Date.now() - since) / 1000);
             hits = new Set(keys);
             filter = "";
             searchStatus.replaceChildren(el("strong", "", `${keys.length} of ${newestFirst.length} runs`), el("span", "", result.note ?? ""));
@@ -651,6 +711,9 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             render();
         } catch (error) {
             if (round !== searchRound) return;
+            // The list still shows what it showed before; the button can be clicked again.
+            activeQuery = "";
+            renderPins();
             searchStatus.replaceChildren(el("span", "tp-search-error", error instanceof Error ? error.message : "The AI search failed."));
         }
     }
@@ -659,6 +722,12 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         const query = searchInput.value.trim();
         if (query) void searchRuns(query); else if (hits) clearSearch(); else searchInput.focus();
     });
+    searchInput.addEventListener("input", renderPins);
+    searchPin.addEventListener("click", () => {
+        const query = searchInput.value.trim();
+        if (query) setPinned(query, !pinned.includes(query));
+    });
+    renderPins();
     searchClear.addEventListener("click", () => { clearSearch(); searchInput.focus(); });
     searchInput.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); clearSearch(); } });
 
