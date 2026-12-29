@@ -617,17 +617,17 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     }
 
     function renderFilter(series: Series[]): void {
-        const tasks = [...new Set(series.map((item) => item.task))];
-        const value = filter;
+        // The chosen task is listed even without runs, so the menu always says what is shown.
+        const tasks = [...new Set([...series.map((item) => item.task), ...(filter ? [filter] : [])])];
         taskFilter.replaceChildren(new Option("All tasks", ""), ...tasks.map((task) => new Option(taskName(task), task)));
-        taskFilter.value = tasks.includes(value) ? value : "";
+        taskFilter.value = filter;
     }
 
     function renderRuns(series: Series[]): void {
         runList.replaceChildren();
         const inTask = series.filter((item) => !filter || item.task === filter);
         const visible = hits ? inTask.filter((item) => hits!.has(item.key)) : inTask.slice(0, 30);
-        if (!visible.length) runList.append(el("p", "tp-empty", hits ? "No run fits this search." : "No training runs for this task yet."));
+        if (!visible.length) runList.append(el("p", "tp-empty", hits ? "No run fits this search." : filter ? `No training runs of ${taskName(filter)} yet. Choose “All tasks” above to see the others.` : "No training runs yet."));
         // Runs from before the search stay in the chart, so they must stay untickable.
         const others = hits ? series.filter((item) => checked.has(item.key) && !visible.includes(item)) : [];
         for (const item of [...visible, ...others]) {
