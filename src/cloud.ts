@@ -49,7 +49,6 @@ export type Ahead = {
     iteration: number; iterations: number; uploadsLeft: number; runsBetween: number;
 };
 
-const TOKEN_KEY = "mujocoweb-gpu-token";
 const FINAL = new Set(["completed", "failed", "stopped", "cancelled", "time_limit", "terminated"]);
 const PHASE_LABEL: Record<string, string> = {
     starting: "Starting", queued: "Waiting for the rented GPU", booting: "Downloading Isaac image (usually 3–5 min)", isaac: "Starting Isaac Sim (about 1 min)",
@@ -73,13 +72,8 @@ function duration(ms: number): string {
     return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-function token(): string {
-    return localStorage.getItem(TOKEN_KEY) ?? "";
-}
-
 async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     const headers: Record<string, string> = { ...(init.body ? { "Content-Type": "application/json" } : {}) };
-    if (token()) headers.Authorization = `Bearer ${token()}`;
     const response = await fetch(`/api/gpu/${path}`, { ...init, headers });
     const body = await response.json().catch(() => ({})) as { detail?: string };
     if (!response.ok) throw new Error(body.detail ?? `Request failed (${response.status}).`);

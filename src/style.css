@@ -1751,30 +1751,6 @@ body.panel-open {
     padding: 24px 26px;
 }
 
-.editor-owner-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    margin-bottom: 14px;
-    padding: 10px 12px;
-    border: 1px solid #3f3f46;
-    border-radius: 9px;
-    background: rgba(24, 24, 27, 0.72);
-    color: #a1a1aa;
-    font-size: 0.78rem;
-}
-
-.editor-owner-bar > div {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
-.editor-owner-bar .setup-input {
-    width: min(240px, 32vw);
-}
-
 .editor-workspace {
     display: grid;
     grid-template-columns: minmax(190px, 250px) minmax(0, 1fr);
@@ -2389,16 +2365,6 @@ body.panel-open {
         flex-wrap: wrap;
     }
 
-    .editor-owner-bar,
-    .editor-owner-bar > div {
-        align-items: stretch;
-        flex-direction: column;
-    }
-
-    .editor-owner-bar .setup-input {
-        width: 100%;
-    }
-
     .code-editor-content {
         min-height: 340px;
     }
@@ -2887,9 +2853,6 @@ body.panel-open {
 .cloud-panel { width: min(860px, calc(100vw - 48px)); }
 .cloud-header-actions { display: flex; align-items: center; gap: 8px; }
 .cloud-role { padding: 3px 9px; border-radius: 999px; font-size: .72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; background: #27272a; color: #a1a1aa; }
-.cloud-role.owner { background: rgba(163, 230, 53, .16); color: #bef264; }
-.cloud-signin { display: flex; gap: 8px; margin-top: 12px; }
-.cloud-signin input { flex: 1; padding: 9px 10px; border: 1px solid #3f3f46; border-radius: 8px; background: #09090b; color: #f4f4f5; }
 .cloud-budget { margin-top: 14px; display: grid; gap: 8px; }
 .cloud-budget-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .cloud-budget-facts article, .cloud-detail .training-metrics article { padding: 9px 11px; border: 1px solid #27272a; border-radius: 9px; background: #0c0c0f; display: grid; gap: 3px; }
@@ -2936,11 +2899,6 @@ body.panel-open {
     .cloud-job { grid-template-columns: 1fr 1fr; }
     .cloud-job-head { display: none; }
 }
-.cloud-signin[hidden], .cloud-signin-status[hidden] { display: none; }
-.cloud-signin-status { margin: 8px 0 0; padding: 8px 11px; border-radius: 8px; font-size: .85rem; border: 1px solid #3f3f46; color: #d4d4d8; }
-.cloud-signin-status.ok { border-color: #4d7c0f; background: #1a2e05; color: #d9f99d; }
-.cloud-signin-status.error { border-color: #7f1d1d; background: #2a0f0f; color: #fecaca; }
-.cloud-signin-status.busy { color: #a1a1aa; }
 /* Cloud GPU panel docked below the live simulation */
 .cloud-dock { margin: 22px 0 8px; }
 .cloud-panel.docked { position: static; width: auto; max-height: none; overflow: visible; padding: 20px 22px; border: 1px solid #3f3f46; border-radius: 16px; background: rgba(18, 18, 22, 0.98); color: #e4e4e7; scroll-margin-top: 16px; }

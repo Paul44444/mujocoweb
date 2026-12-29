@@ -1,13 +1,13 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { get, list, put } from "@vercel/blob";
-import { HttpError, isOwner } from "./_gpu.js";
+import { HttpError } from "./_gpu.js";
+import { requirePassword } from "./_site.js";
 
 // Task thumbnails for the "Environments & tasks" board, kept in private Vercel Blob.
 //   GET                → {thumbs: {"engine:task": uploadedAtMs}}
 //   GET  ?key=e:t      → the JPEG
-//   POST ?key=e:t      → store a JPEG (owner only; the owner's browser captures it
-//                        from the live simulation). Visitors cannot upload, so nobody
-//                        can put foreign pictures on the site.
+//   POST ?key=e:t      → store a JPEG (captured by the page from the live simulation;
+//                        needs the website's password, like everything else)
 export const config = { api: { bodyParser: false } };
 
 const KEY = /^(isaaclab|mujoco):[a-z0-9_-]{1,48}$/;
@@ -56,7 +56,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
         if (req.method === "POST") {
             if (!key) throw new HttpError(400, "Missing key.");
-            if (!isOwner(req)) throw new HttpError(401, "Only the owner can save thumbnails.");
+            await requirePassword(req);
             const body = await readBody(req);
             if (body.length < 500 || body[0] !== 0xff || body[1] !== 0xd8 || body[2] !== 0xff) throw new HttpError(400, "Send a JPEG image.");
             await put(pathOf(key), body, { access: "private", addRandomSuffix: false, allowOverwrite: true, contentType: "image/jpeg" });

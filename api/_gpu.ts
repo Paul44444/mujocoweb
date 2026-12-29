@@ -188,10 +188,6 @@ async function createPod(gpuId: string, cloud: Cloud, name: string, env: Record<
     return { id: body.id, costPerHr: Number(body.cost ?? 0), gpuLabel: label };
 }
 
-// ---------------------------------------------------------------------------
-// Sign-in. The owner uses the same password as the Environment Builder; only
-// its scrypt hash ("salt:hash") is stored in GPU_OWNER_PASSWORD.
-
 function secret(): string {
     const value = process.env.GPU_SESSION_SECRET;
     if (!value) throw new HttpError(503, "Cloud GPUs are not configured (no session secret).");
@@ -200,40 +196,6 @@ function secret(): string {
 
 function sign(value: string): string {
     return crypto.createHmac("sha256", secret()).update(value).digest("base64url");
-}
-
-const loginAttempts = new Map<string, number[]>();
-
-export async function login(req: VercelRequest): Promise<string> {
-    const client = clientId(req);
-    const now = Date.now();
-    const recent = (loginAttempts.get(client) ?? []).filter((time) => time > now - 10 * 60 * 1000);
-    if (recent.length >= 10) throw new HttpError(429, "Too many sign-in attempts. Try again in a few minutes.");
-    loginAttempts.set(client, [...recent, now]);
-    const password = typeof req.body?.password === "string" ? req.body.password : "";
-    const [salt, hash] = (process.env.GPU_OWNER_PASSWORD ?? "").split(":");
-    if (!salt || !hash) throw new HttpError(503, "No owner password is configured.");
-    const derived = await new Promise<Buffer>((resolve, reject) => crypto.scrypt(
-        password, Buffer.from(salt, "hex"), 64, { N: 2 ** 14, r: 8, p: 1, maxmem: 64 * 1024 * 1024 },
-        (error, key) => error ? reject(error) : resolve(key)));
-    if (!crypto.timingSafeEqual(derived, Buffer.from(hash, "hex"))) throw new HttpError(401, "Wrong password.");
-    const payload = Buffer.from(JSON.stringify({ role: "owner", exp: now + 365 * 24 * 3600 * 1000 })).toString("base64url");
-    return `${payload}.${sign(payload)}`;
-}
-
-export function isOwner(req: VercelRequest): boolean {
-    const header = String(req.headers.authorization ?? "");
-    const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-    const [payload, signature] = token.split(".");
-    if (!payload || !signature) return false;
-    const expected = sign(payload);
-    if (expected.length !== signature.length || !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) return false;
-    try {
-        const data = JSON.parse(Buffer.from(payload, "base64url").toString()) as { role?: string; exp?: number };
-        return data.role === "owner" && typeof data.exp === "number" && data.exp > Date.now();
-    } catch {
-        return false;
-    }
 }
 
 export function clientId(req: VercelRequest): string {

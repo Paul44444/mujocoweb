@@ -3,6 +3,7 @@
 // Clicking a tile loads it into the live simulation panel; the board shows the
 // expected loading time (measured last time on this browser, else a default).
 
+import {passwordNeeded, siteToken} from "./gate";
 import {isaacTasks, onIsaacTasks} from "./isaactasks";
 
 export type TileRef = {engine: "isaaclab" | "mujoco"; task: string};
@@ -44,13 +45,10 @@ const MUJOCO_ROWS: Row[] = [
 ];
 
 const STORAGE_KEY = "mjw-task-load-seconds-v2"; // v2: warm in-process Isaac switching
-const OWNER_TOKEN_KEY = "mujocoweb-gpu-token"; // same owner sign-in as the Cloud GPU panel
 
 // Pictures that come with the website: src/assets/thumbnails/<engine>/<task>.jpg.
-// One saved from the live view by the owner takes precedence.
+// One saved from the live view takes precedence.
 const BUILT_IN_THUMBS = import.meta.glob<string>("./assets/thumbnails/*/*.jpg", {eager: true, query: "?url", import: "default"});
-
-const ownerToken = () => { try { return localStorage.getItem(OWNER_TOKEN_KEY) || ""; } catch { return ""; } };
 
 // Crop the live frame to 16:9 and shrink it to a small JPEG.
 export async function frameToThumbnail(image: HTMLImageElement): Promise<Blob | null> {
@@ -87,8 +85,8 @@ export function initTaskBoard(options: {
     isActiveSame: (tile: TileRef) => boolean; // already loaded and connected
     load: (tile: TileRef) => Promise<void>;
     onLoaded?: () => void;
-    captureFrame?: () => Promise<Blob | null>; // current live frame, for the owner's thumbnail button
-}): {refresh: () => void; needsThumbnail: (tile: TileRef) => boolean; saveThumbnail: (tile: TileRef, jpeg: Blob) => Promise<boolean>} {
+    captureFrame?: () => Promise<Blob | null>; // current live frame, for the thumbnail button
+}): {refresh: () => void; needsThumbnail: (tile: TileRef) => boolean; saveThumbnail: (tile: TileRef, jpeg: Blob | null) => Promise<void>} {
     const {root} = options;
     let loading: {key: string; start: number; estimate: number} | null = null;
     let message: {text: string; kind: "ok" | "error"} | null = null;
@@ -106,22 +104,17 @@ export function initTaskBoard(options: {
         if (!loading) render();
     }
 
-    async function saveThumbnail(tile: TileRef, jpeg: Blob): Promise<boolean> {
-        const token = ownerToken();
-        if (!token) return false;
+    async function saveThumbnail(tile: TileRef, jpeg: Blob | null): Promise<void> {
+        if (!jpeg) throw new Error("The simulation shows no picture yet, so there is nothing to save as thumbnail.");
         attempted.add(keyOf(tile));
-        try {
-            const response = await fetch(`/api/thumbnails?key=${encodeURIComponent(keyOf(tile))}`, {
-                method: "POST", headers: {"Content-Type": "image/jpeg", Authorization: `Bearer ${token}`}, body: jpeg,
-            });
-            if (!response.ok) return false;
-            const data = await response.json() as {uploadedAt: number};
-            thumbs[keyOf(tile)] = data.uploadedAt;
-            if (!loading) render();
-            return true;
-        } catch {
-            return false;
-        }
+        const response = await fetch(`/api/thumbnails?key=${encodeURIComponent(keyOf(tile))}`, {
+            method: "POST", headers: {"Content-Type": "image/jpeg", Authorization: `Bearer ${siteToken()}`}, body: jpeg,
+        });
+        const answer = await response.json().catch(() => ({})) as {uploadedAt?: number; detail?: string};
+        if (response.status === 401) passwordNeeded();
+        if (!response.ok || !answer.uploadedAt) throw new Error(answer.detail ?? `The thumbnail could not be saved (${response.status}).`);
+        thumbs[keyOf(tile)] = answer.uploadedAt;
+        if (!loading) render();
     }
 
     root.classList.add("task-board");
@@ -185,7 +178,7 @@ export function initTaskBoard(options: {
                     <span class="task-tile-thumb">${picture
                         ? `<img src="${picture}" alt="" loading="lazy" decoding="async" />`
                         : `<span class="task-tile-nothumb">No preview yet</span>`}
-                      ${isActive && options.captureFrame && ownerToken() ? `<span class="task-tile-snap" role="button" tabindex="0" data-snap="1" data-tip="Save the current live frame as this task's thumbnail">📷</span>` : ""}
+                      ${isActive && options.captureFrame ? `<span class="task-tile-snap" role="button" tabindex="0" data-snap="1" data-tip="Save the current live frame as this task's thumbnail">📷</span>` : ""}
                     </span>
                     ${tile.basedOn ? `<span class="task-tile-variant">↳ variant of ${escapeHtml(tile.basedOn)}</span>` : ""}
                     <strong>${escapeHtml(tile.title)}</strong>
@@ -207,8 +200,12 @@ export function initTaskBoard(options: {
             event.stopPropagation();
             const tile = options.getActive();
             const jpeg = await options.captureFrame();
-            const ok = jpeg ? await saveThumbnail(tile, jpeg) : false;
-            message = ok ? {text: "✓ Thumbnail updated from the live frame.", kind: "ok"} : {text: "✗ Could not save the thumbnail (owner sign-in needed, and the simulation must show a picture).", kind: "error"};
+            try {
+                await saveThumbnail(tile, jpeg);
+                message = {text: "✓ Thumbnail updated from the live frame.", kind: "ok"};
+            } catch (error) {
+                message = {text: `✗ ${error instanceof Error ? error.message : "The thumbnail could not be saved."}`, kind: "error"};
+            }
             render();
             return;
         }
@@ -247,8 +244,8 @@ export function initTaskBoard(options: {
     void loadThumbs();
     return {
         refresh: () => { if (!loading) render(); },
-        // True when the owner is signed in and this task has no picture yet (asked once per page visit).
-        needsThumbnail: (tile) => thumbsLoaded && !!ownerToken() && !thumbs[keyOf(tile)] && !attempted.has(keyOf(tile))
+        // True when this task has no picture yet (asked once per page visit).
+        needsThumbnail: (tile) => thumbsLoaded && !!siteToken() && !thumbs[keyOf(tile)] && !BUILT_IN_THUMBS[`./assets/thumbnails/${tile.engine}/${tile.task}.jpg`] && !attempted.has(keyOf(tile))
             && boardRows().some((row) => row.tiles.some((t) => keyOf(t) === keyOf(tile))),
         saveThumbnail,
     };

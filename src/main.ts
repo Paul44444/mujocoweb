@@ -5,7 +5,7 @@ import {defaultHighlightStyle, syntaxHighlighting} from "@codemirror/language";
 import {EditorState} from "@codemirror/state";
 import {EditorView, keymap} from "@codemirror/view";
 import {captureEvent, initializeAnalytics} from "./analytics";
-import { initGate } from "./gate";
+import { initGate, passwordNeeded, siteToken } from "./gate";
 import {initAssistant} from "./assistant";
 import {clickControl, listControls, setControl} from "./pagecontrol";
 import {cloudJobDetail, initCloud} from "./cloud";
@@ -625,24 +625,17 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
     <section id="codeEditorDialog" class="code-editor-dialog" aria-labelledby="codeEditorTitle">
       <header class="code-editor-header">
         <div>
-          <p class="panel-eyebrow">Advanced · public source browser</p>
+          <p class="panel-eyebrow">Advanced · source code</p>
           <h2 id="codeEditorTitle">Simulation source editor</h2>
           <p id="codeEditorSubtitle">Changes to Python run on the backend computer. A syntax check is not a security check.</p>
         </div>
         <button id="closeCodeEditorButton" class="secondary-button" type="button" aria-label="Return to simulation">← Simulation</button>
       </header>
       <div class="code-editor-body">
-        <div class="editor-owner-bar">
-          <span><strong>Public read-only mode</strong> · browsing source files needs no password.</span>
-          <div>
-            <input id="editorPassword" class="setup-input" type="password" autocomplete="off" placeholder="Owner password for editing" aria-label="Owner password" />
-            <button id="editorConnectButton" class="secondary-button" type="button">Enable owner editing</button>
-          </div>
-        </div>
         <div class="editor-workspace">
           <aside class="repository-explorer" aria-label="Repository explorer">
             <div class="repository-explorer-header"><span>Explorer</span><button id="editorTreeReloadButton" class="secondary-button" type="button" disabled aria-label="Reload repository tree">↻</button></div>
-            <div id="editorTree" class="editor-tree" tabindex="0" aria-live="polite">Loading public source tree…</div>
+            <div id="editorTree" class="editor-tree" tabindex="0" aria-live="polite">Loading source tree…</div>
           </aside>
           <div class="editor-document">
             <div class="code-editor-toolbar">
@@ -833,11 +826,9 @@ const codeEditorSubtitle = document.querySelector<HTMLElement>("#codeEditorSubti
 const workbench = document.querySelector<HTMLElement>("#workbench")!;
 const simulationPane = document.querySelector<HTMLElement>("#simulationPane")!;
 const closeCodeEditorButton = document.querySelector<HTMLButtonElement>("#closeCodeEditorButton")!;
-const editorPassword = document.querySelector<HTMLInputElement>("#editorPassword")!;
 const editorTree = document.querySelector<HTMLElement>("#editorTree")!;
 const editorTreeReloadButton = document.querySelector<HTMLButtonElement>("#editorTreeReloadButton")!;
 const editorCurrentFile = document.querySelector<HTMLElement>("#editorCurrentFile")!;
-const editorConnectButton = document.querySelector<HTMLButtonElement>("#editorConnectButton")!;
 const editorBackButton = document.querySelector<HTMLButtonElement>("#editorBackButton")!;
 const editorForwardButton = document.querySelector<HTMLButtonElement>("#editorForwardButton")!;
 const editorLoadButton = document.querySelector<HTMLButtonElement>("#editorLoadButton")!;
@@ -879,7 +870,6 @@ const applyObjectCodeButton = document.querySelector<HTMLButtonElement>("#applyO
 
 let socket: WebSocket | null = null;
 let configurationVersion = 0;
-let editorToken = "";
 let editorRevision = "";
 let editorLogsLoading = false;
 let currentImageUrl: string | null = null;
@@ -1838,7 +1828,6 @@ function createCodeEditor(content: string, position = 0): void {
                 python(),
                 syntaxHighlighting(defaultHighlightStyle),
                 EditorView.lineWrapping,
-                EditorView.editable.of(Boolean(editorToken)),
                 EditorView.domEventHandlers({
                     mousedown: (event, view) => {
                         if (!(event.ctrlKey || event.metaKey)) return false;
@@ -1862,11 +1851,12 @@ async function editorRequest<T>(path: string, options: RequestInit = {}): Promis
     const editorUrl = new URL(backendHttpUrl(`/api/editor${path}`));
     editorUrl.searchParams.set("engine", selectedSimulationEngine);
     const headers: Record<string, string> = options.body ? {"Content-Type": "application/json"} : {};
-    if (editorToken) headers.Authorization = `Bearer ${editorToken}`;
+    if (siteToken()) headers.Authorization = `Bearer ${siteToken()}`;
     const response = await fetch(editorUrl, {
         ...options,
         headers,
     });
+    if (response.status === 401) passwordNeeded();
     if (!response.ok) {
         let message = `Editor request failed (${response.status}).`;
         try {
@@ -1908,28 +1898,6 @@ function updateEditorEngineUi(): void {
     editorRestoreButton.disabled = true;
     void loadEditorTree();
     void refreshEditorLogs();
-}
-
-async function connectEditor(): Promise<void> {
-    editorToken = editorPassword.value.trim();
-    if (!editorToken) {
-        editorStatus("Enter the private editor password first.");
-        return;
-    }
-    editorConnectButton.disabled = true;
-    editorStatus("Enabling owner editing…");
-    try {
-        await editorRequest<{authenticated: boolean}>("/auth");
-        editorConnectButton.textContent = "Owner editing enabled";
-        editorPassword.disabled = true;
-        editorStatus("Owner editing enabled. Saved changes will run on the backend computer.");
-        if (editorFileId) await loadEditorFile(currentEditorLocation()?.position ?? 0);
-    } catch (error) {
-        editorToken = "";
-        editorStatus(error instanceof Error ? error.message : "Could not enable owner editing.");
-    } finally {
-        if (!editorToken) editorConnectButton.disabled = false;
-    }
 }
 
 function renderEditorTree(nodes: EditorTreeNode[]): DocumentFragment {
@@ -2066,12 +2034,10 @@ async function loadEditorFile(position = 0): Promise<void> {
             option.textContent = revision === "original" ? "Original before browser edits" : revision;
             return option;
         }));
-        editorSaveButton.disabled = !editorToken;
-        editorRevisionSelect.disabled = !editorToken || file.revisions.length === 0;
-        editorRestoreButton.disabled = !editorToken || file.revisions.length === 0;
-        editorStatus(editorToken
-            ? "Owner editing enabled. Saving creates a backup and applies the change to the relevant runtime."
-            : "Public read-only view. No password is needed to browse the source.");
+        editorSaveButton.disabled = false;
+        editorRevisionSelect.disabled = file.revisions.length === 0;
+        editorRestoreButton.disabled = file.revisions.length === 0;
+        editorStatus("Saving creates a backup and applies the change to the relevant runtime.");
     } catch (error) {
         editorStatus(error instanceof Error ? error.message : "Could not load source file.");
     }
@@ -2108,7 +2074,7 @@ async function moveEditorHistory(source: EditorLocation[], destination: EditorLo
 }
 
 async function saveEditorFile(): Promise<void> {
-    if (!editorRevision || !editorToken) return;
+    if (!editorRevision) return;
     const sharedFile = editorTaskFiles?.shared.find((file) => file.id === editorFileId);
     const engineFile = editorTaskFiles?.engineFiles.find((file) => file.id === editorFileId);
     const reach = sharedFile
@@ -2136,7 +2102,7 @@ async function saveEditorFile(): Promise<void> {
 
 async function restoreEditorFile(): Promise<void> {
     const revision = editorRevisionSelect.value;
-    if (!revision || !editorRevision || !editorToken) return;
+    if (!revision || !editorRevision) return;
     if (!window.confirm(`Restore ${revision === "original" ? "the original file" : revision} and apply it to the relevant runtime?`)) return;
     editorRestoreButton.disabled = true;
     editorStatus("Restoring backup…");
@@ -2222,10 +2188,6 @@ simulationPane.addEventListener("click", (event) => {
     if (workbench.classList.contains("editor-open")) setEditorOpen(false);
     else setLogsOpen(false);
 }, true);
-editorConnectButton.addEventListener("click", connectEditor);
-editorPassword.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") void connectEditor();
-});
 editorLoadButton.addEventListener("click", () => void loadEditorFile());
 editorTreeReloadButton.addEventListener("click", () => void loadEditorTree());
 editorSaveButton.addEventListener("click", saveEditorFile);
@@ -2298,8 +2260,8 @@ const taskBoard = initTaskBoard({
     load: loadBoardTile,
     captureFrame: () => frameToThumbnail(simulationImage),
 });
-// Every task that has no thumbnail yet gets one automatically: when the owner's
-// browser has shown it live for a few seconds, the current frame is saved.
+// Every task that has no thumbnail yet gets one automatically: once the
+// page has shown it live for a few seconds, the current frame is saved.
 let thumbnailCandidate: {key: string; since: number} | null = null;
 window.setInterval(() => {
     const tile: TileRef = {engine: selectedSimulationEngine, task: selectedSimulationEngine === "isaaclab" ? selectedIsaacTask : selectedTaskId};
@@ -2309,7 +2271,7 @@ window.setInterval(() => {
     if (thumbnailCandidate?.key !== key) { thumbnailCandidate = {key, since: Date.now()}; return; }
     if (Date.now() - thumbnailCandidate.since < 4000) return;
     thumbnailCandidate = null;
-    void frameToThumbnail(simulationImage).then((jpeg) => jpeg && taskBoard.saveThumbnail(tile, jpeg));
+    void frameToThumbnail(simulationImage).then((jpeg) => jpeg ? taskBoard.saveThumbnail(tile, jpeg) : undefined).catch(() => undefined);
 }, 1500);
 document.querySelector<HTMLButtonElement>("#taskBoardButton")!.addEventListener("click", () => {
     document.querySelector<HTMLElement>("#taskBoard")!.scrollIntoView({behavior: "smooth", block: "start"});
@@ -2418,6 +2380,11 @@ const assistant = initAssistant({
             } else await loadBoardTile({engine: "isaaclab", task: await knownIsaacTask(name)});
             if (!simulationImage.classList.contains("visible")) throw new Error(`No picture arrived. Status: ${statusText.textContent}`);
             return `The page shows ${name}. Status: ${statusText.textContent}`;
+        },
+        save_thumbnail: async () => {
+            const tile: TileRef = {engine: selectedSimulationEngine, task: selectedSimulationEngine === "isaaclab" ? selectedIsaacTask : selectedTaskId};
+            await taskBoard.saveThumbnail(tile, await frameToThumbnail(simulationImage));
+            return `The current picture is now the thumbnail of ${tile.task}.`;
         },
         play_checkpoint: async ({task, checkpoint}) => {
             const id = String(checkpoint ?? "");
