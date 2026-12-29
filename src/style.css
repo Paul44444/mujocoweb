@@ -2826,6 +2826,8 @@ body.panel-open {
 .as-progress { margin: 2px 0 8px; color: #c4c4cc; font-size: 0.78rem; line-height: 1.5; white-space: pre-wrap; }
 .as-activity { padding: 8px 14px; border-top: 1px solid #27272a; }
 .as-activity[hidden] { display: none; }
+.as-waiting { padding: 7px 14px; border-top: 1px solid #27272a; color: #d9f99d; font-size: 0.75rem; }
+.as-waiting[hidden] { display: none; }
 .as-line { display: flex; flex-wrap: wrap; gap: 2px 9px; color: #a1a1aa; font-size: 0.75rem; }
 .as-line b { color: #bef264; }
 .as-clock { color: #e4e4e7; font-variant-numeric: tabular-nums; }

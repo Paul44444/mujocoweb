@@ -19,7 +19,7 @@ type Activity = {title: string; reason: string; since: number; seconds: number |
 type BrowserCall = {id: string; action: string; args: Record<string, unknown>};
 type Update = {
     running: boolean; cost: number; model: string | null; now: number; live: string; activity: Activity | null;
-    events: AssistantEvent[]; browser: BrowserCall | null;
+    events: AssistantEvent[]; browser: BrowserCall | null; message_waits?: boolean;
 };
 type Status = {claude_ready: boolean};
 type Conversation = {id: string; title: string; cost?: number; running?: boolean};
@@ -126,6 +126,8 @@ export function initAssistant(options: AssistantOptions): {show: () => void; ent
     liveBubble.hidden = true;
     const activityBox = element("div", "as-activity");
     activityBox.hidden = true;
+    const waitingNote = element("div", "as-waiting", "Message received. Claude is finishing one step and then answers; the work goes on.");
+    waitingNote.hidden = true;
     const form = element("form", "builder-form");
     const input = element("textarea");
     input.rows = 2;
@@ -307,6 +309,7 @@ export function initAssistant(options: AssistantOptions): {show: () => void; ent
             }
             showLive(result.live);
             showActivity(result.running ? result.activity : null, Date.now() - result.now * 1000);
+            waitingNote.hidden = !(result.running && result.message_waits);
             if (result.cost) costLabel.textContent = `≈ $${result.cost < 0.1 ? result.cost.toFixed(3) : result.cost.toFixed(2)}`;
             if (first && result.model && models.some((model) => model.id === result.model)) modelSelect.value = result.model;
             if (nearBottom || first) feed.scrollTop = feed.scrollHeight;
@@ -474,7 +477,7 @@ export function initAssistant(options: AssistantOptions): {show: () => void; ent
             return;
         }
         opened = true;
-        root.replaceChildren(toolbar, backups, feed, activityBox, form, footer);
+        root.replaceChildren(toolbar, backups, feed, waitingNote, activityBox, form, footer);
         if (!status?.claude_ready) feed.append(element("div", "builder-error", "Claude is not configured on the simulation PC (ANTHROPIC_API_KEY)."));
         choose(sessionId);
         input.focus();
