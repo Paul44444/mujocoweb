@@ -4,6 +4,7 @@
 // with one click.
 
 import { captureEvent } from "./analytics";
+import { familyOf, initCheckpointTree, type TreeCheckpoint, type TreeRun } from "./checkpointtree";
 import { icon } from "./icons";
 import { isaacTasks, onIsaacTasks } from "./isaactasks";
 import type { Ahead, CloudAdapter, CloudJob, CloudSession, Imitation } from "./cloud";
@@ -384,7 +385,8 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     }
     function localSeries(run: LocalRun): Series {
         const numbers = run.checkpoints.map(checkpointNumber).filter((value): value is number => value !== null);
-        const offset = numbers.length ? Math.min(...numbers) : 0;
+        // A continued run counts its checkpoints on from the one it started with.
+        const offset = (run.config.resume_checkpoint && checkpointNumber(run.config.resume_checkpoint)) || (numbers.length ? Math.min(...numbers) : 0);
         const points = toPoints(run.metrics);
         const maxX = points.at(-1)?.x ?? 0;
         const checkpoints = run.checkpoints
@@ -634,7 +636,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     function renderRuns(series: Series[]): void {
         runList.replaceChildren();
         const inTask = series.filter((item) => !filter || item.task === filter);
-        const visible = hits ? inTask.filter((item) => hits!.has(item.key)) : inTask.slice(0, 30);
+        const visible = hits ? inTask.filter((item) => hits!.has(item.key)) : inTask.filter((item, index) => index < 30 || checked.has(item.key));
         if (!visible.length) runList.append(el("p", "tp-empty", hits ? "No run fits this search." : filter ? `No training runs of ${taskName(filter)} yet. Choose “All tasks” above to see the others.` : "No training runs yet."));
         // Runs from before the search stay in the chart, so they must stay untickable.
         const others = hits ? series.filter((item) => checked.has(item.key) && !visible.includes(item)) : [];
@@ -688,6 +690,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 further.addEventListener("click", (event) => { event.preventDefault(); void trainFurther(item); });
                 actions.append(further);
             }
+            if (item.source === "cloud" ? item.points.length || item.info.resume || !item.live : item.checkpoints.length) actions.append(treeButton("tp-make tp-tree", item, item.checkpoints.at(-1)?.name));
             if (item.canStop && !stopping.has(item.key)) {
                 const stop = el("button", "tp-stop", "Stop");
                 stop.type = "button";
@@ -990,10 +993,10 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                     tag.textContent = "▶ playing";
                     group.append(tag);
                 }
-                const describe = `${item.name} · ${checkpoint.name}${checkpoint.manual ? " (made by you)" : ""} · iteration ${checkpoint.x} · ${metric} ${formatValue(value)}`;
+                const describe = `${item.name} · ${ownName(checkpoint.id)}${checkpoint.name}${checkpoint.manual ? " (made by you)" : ""} · iteration ${checkpoint.x} · ${metric} ${formatValue(value)}`;
                 const tipText = `${describe}\nClick to play it in the live simulation`;
                 group.setAttribute("aria-label", tipText.replace("\n", " — "));
-                group.addEventListener("pointerenter", () => showTip(cx, cy, [{ color, value, name: `${checkpoint.name} (iteration ${checkpoint.x}${checkpoint.manual ? ", made by you" : ""})` }], item.source === "cloud" ? "Click to fetch it from RunPod and play it in the simulation" : item.task === MUJOCO.id ? "Stored on the home PC" : "Click to play in the simulation"));
+                group.addEventListener("pointerenter", () => showTip(cx, cy, [{ color, value, name: `${ownName(checkpoint.id)}${checkpoint.name} (iteration ${checkpoint.x}${checkpoint.manual ? ", made by you" : ""})` }], item.source === "cloud" ? "Click to fetch it from RunPod and play it in the simulation" : item.task === MUJOCO.id ? "Stored on the home PC" : "Click to play in the simulation"));
                 group.addEventListener("pointerleave", () => { tooltip.hidden = true; });
                 group.setAttribute("tabindex", "0");
                 group.setAttribute("role", "button");
@@ -1086,7 +1089,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 const row = el("tr");
                 const point = item.points.filter((entry) => entry.x <= checkpoint.x).at(-1);
                 const value = point ? (metric === "loss" ? point.loss : point.reward) : null;
-                row.append(el("td", "", item.name), el("td", "", `${checkpoint.manual ? "◆ " : ""}${checkpoint.name}${checkpoint.name === BC_CHECKPOINT ? " (imitation only)" : ""}`), el("td", "", String(checkpoint.x)), el("td", "", value === null ? "–" : formatValue(value)));
+                row.append(el("td", "", item.name), el("td", "", `${checkpoint.manual ? "◆ " : ""}${ownName(checkpoint.id)}${checkpoint.name}${checkpoint.name === BC_CHECKPOINT ? " (imitation only)" : ""}`), el("td", "", String(checkpoint.x)), el("td", "", value === null ? "–" : formatValue(value)));
                 const cell = el("td");
                 const button = el("button", "secondary-button", deps.playingCheckpoint() === checkpoint.id ? "Playing" : "Play");
                 button.type = "button";
@@ -1098,7 +1101,9 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                     further.addEventListener("click", () => void trainFurther(item, checkpoint.name));
                     cell.append(further);
                 }
+                cell.append(treeButton("secondary-button tp-tree", item, checkpoint.name));
                 row.append(cell);
+                row.dataset.checkpoint = checkpoint.id;
                 table.append(row);
             }
         }
@@ -1138,8 +1143,104 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     function resumeText(id: string, series: Series[]): string {
         const [run, name] = id.split("/");
         const from = series.find((item) => item.id === run || `cloud-${item.id}` === run);
-        return `${name ?? "a checkpoint"} of “${from?.name ?? run.replace(/^\d{8}-\d{6}-|-[0-9a-f]{6}$/g, "")}”`;
+        return `${ownName(id)}${name ?? "a checkpoint"} of “${from?.name ?? run.replace(/^\d{8}-\d{6}-|-[0-9a-f]{6}$/g, "")}”`;
     }
+
+    // Names people gave to checkpoints in the tree, shown wherever a checkpoint is listed.
+    let ownNames: Record<string, string> = {};
+    function ownName(id: string): string {
+        return ownNames[id] ? `${ownNames[id]} · ` : "";
+    }
+    function setOwnNames(names: Record<string, string>): void {
+        if (JSON.stringify(names) === JSON.stringify(ownNames)) return;
+        ownNames = names;
+        render();
+        if (resumeSelect.value) void loadResumeCheckpoints();
+    }
+    function treeButton(className: string, item: Series, name?: string): HTMLButtonElement {
+        const open = el("button", className);
+        open.type = "button";
+        open.innerHTML = icon("tree");
+        open.dataset.tip = "Checkpoint tree: where this checkpoint comes from and which runs continued it";
+        open.setAttribute("aria-label", `Show the checkpoint tree of ${name ?? "the newest checkpoint"} of ${item.name}`);
+        open.addEventListener("click", (event) => { event.preventDefault(); tree.open(`${item.source === "cloud" ? "cloud-" : ""}${item.id}/${name ?? ""}`); });
+        return open;
+    }
+    type StoredRun = { id: string; name: string; task: string; status: string; started_at: number | null; resume: string | null; demonstrations: number; checkpoints: TreeCheckpoint[] };
+    type Lineage = { runs: StoredRun[]; names: Record<string, string>; moved: Record<string, [number, number]> };
+    /** A run of the tree as the run list knows it; older ones are fetched first. */
+    async function seriesOf(run: TreeRun): Promise<Series> {
+        const key = run.id.startsWith("cloud-") ? `cloud:${run.id.slice("cloud-".length)}` : `local:${run.id}`;
+        if (key.startsWith("local:") && !allSeries().some((item) => item.key === key)) {
+            found.set(key, localSeries(await deps.request<LocalRun>(`/runs/${encodeURIComponent(run.id)}`)));
+        }
+        const item = allSeries().find((series) => series.key === key);
+        if (!item) throw new Error(`“${run.name}” is no longer in the run list.`);
+        return item;
+    }
+    const fromTree = (action: (item: Series, name: string) => void | Promise<void>) => (run: TreeRun, name: string): void => {
+        message.textContent = "";
+        void seriesOf(run).then((item) => action(item, name)).catch((error: unknown) => {
+            message.textContent = error instanceof Error ? error.message : "This run could not be opened.";
+        });
+    };
+    const tree = initCheckpointTree({
+        async load(id) {
+            let offline = false;
+            const stored = await deps.request<Lineage>("/lineage").catch((): Lineage => { offline = true; return { runs: [], names: ownNames, moved: {} }; });
+            const trainable = new Set(trainableTasks().map((task) => task.id));
+            const jobs = new Map(cloudJobs.map((job) => [`cloud-${job.id}`, job]));
+            const runs = stored.runs.filter((run) => !jobs.has(run.id)).map((run): TreeRun => {
+                const cloudCopy = run.id.startsWith("cloud-");
+                return { id: run.id, name: run.name, task: run.task, where: cloudCopy ? "RunPod" : "This PC", status: run.status, live: LIVE.has(run.status), startedAt: (run.started_at ?? 0) * 1000,
+                    parent: run.resume, demonstrations: run.demonstrations, checkpoints: run.checkpoints, listed: !cloudCopy, playable: run.task !== MUJOCO.id, trainable: trainable.has(run.task) };
+            });
+            for (const [key, job] of jobs) {
+                const stub = cloudStub(job);
+                runs.push({ id: key, name: job.name, task: job.task, where: stub.where, status: stub.status, live: stub.live, startedAt: job.createdAt, parent: job.resume ?? null,
+                    demonstrations: stub.info.demos, checkpoints: [], listed: true, playable: true, trainable: trainable.has(job.task) });
+            }
+            const family = familyOf(runs, id);
+            // What a RunPod run has saved is only known to the website; ask for the runs in this tree.
+            await Promise.all(family.filter((run) => jobs.has(run.id)).map(async (run) => {
+                const job = jobs.get(run.id)!;
+                const detail = await deps.cloudJob(job.id).catch(() => null);
+                if (!detail) return;
+                const points = toPoints(detail.metrics ?? detail.live?.metrics ?? []);
+                const manual = new Set((detail.saved ?? []).filter((item) => item.kept).map((item) => item.name));
+                const begin = (job.resume && checkpointNumber(job.resume)) || 0;
+                run.checkpoints = [...new Set([...(detail.saved ?? []).map((item) => item.name), ...(detail.live?.checkpoints ?? [])])].map((name) => {
+                    const number = checkpointNumber(name), x = number === null ? 0 : Math.min(Math.max(1, number - begin + 1), points.at(-1)?.x ?? 1);
+                    return { name, x, reward: points.filter((point) => point.x <= x).at(-1)?.reward ?? null, manual: manual.has(name) };
+                });
+            }));
+            setOwnNames(stored.names);
+            return { runs: family, names: { ...stored.names }, moved: stored.moved, note: offline ? "The home PC cannot be reached, so only RunPod runs are shown and changes cannot be saved." : undefined };
+        },
+        async save(change) {
+            const saved = await deps.request<{ names: Record<string, string> }>("/checkpoint-notes", { method: "POST", body: JSON.stringify(change) });
+            setOwnNames(saved.names);
+        },
+        play: fromTree((item, name) => {
+            const checkpoint = item.checkpoints.find((entry) => entry.name === name) ?? { name, x: checkpointNumber(name) ?? 0, id: `${item.source === "cloud" ? "cloud-" : ""}${item.id}/${name}`, manual: false };
+            return play(item, checkpoint);
+        }),
+        trainFurther: fromTree((item, name) => trainFurther(item, name)),
+        showInList: fromTree(async (item, name) => {
+            showRun(item.key, item.task);
+            view = null;
+            if (!checked.has(item.key) && checked.size >= MAX_COMPARE) checked.delete(checked.keys().next().value!);
+            check(item.key);
+            if (item.source === "cloud") await refreshCloudChecked();
+            render();
+            tableBox.open = true;
+            const row = table.querySelector<HTMLElement>(`[data-checkpoint="${CSS.escape(`${item.source === "cloud" ? "cloud-" : ""}${item.id}/${name}`)}"]`);
+            row?.classList.add("tp-found");
+            (row ?? body).scrollIntoView({ behavior: "smooth", block: "center" });
+        }),
+        format: formatValue,
+    });
+    void deps.request<{ names: Record<string, string> }>("/checkpoint-notes").then((notes) => setOwnNames(notes.names)).catch(() => { /* home PC off: file names are shown */ });
 
     async function play(item: Series, checkpoint: Checkpoint): Promise<void> {
         if (busyPlay) return;
@@ -1375,7 +1476,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             if (resumeSelect.value !== run.value) return;
         }
         resumeCheckpoint.replaceChildren(...(run.checkpoints.length
-            ? run.checkpoints.map((name, index) => new Option(name === BC_CHECKPOINT ? `${name} · imitation only` : index ? name : `${name} · newest`, name))
+            ? run.checkpoints.map((name, index) => new Option(`${ownName(`${run.value.replace("local:", "").replace("cloud:", "cloud-")}/${name}`)}${name}${name === BC_CHECKPOINT ? " · imitation only" : index ? "" : " · newest"}`, name))
             : [new Option("No checkpoint saved", "")]));
         if (run.checkpoints.includes(keep)) resumeCheckpoint.value = keep;
     }
