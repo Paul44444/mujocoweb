@@ -1,7 +1,7 @@
 # Notfallpaket: Websites auf einem anderen Rechner betreiben
 
 Dieses Paket enthält alles, um das Simulations-Backend von **mujocoweb** (MuJoCo,
-Isaac Lab, Environment Builder, Tunnel) auf einem anderen Rechner zu starten,
+Isaac Lab, KI-Assistent, Tunnel) auf einem anderen Rechner zu starten,
 dazu den kompletten Code von **AIbot**. API-Schlüssel sind absichtlich nicht
 enthalten; das Einrichtungsskript fragt sie ab.
 
@@ -11,7 +11,7 @@ enthalten; das Einrichtungsskript fragt sie ab.
 | --- | --- | --- |
 | mujocoweb-Website und KI-Chat | Vercel | nein, läuft immer |
 | AIbot (komplett) | Vercel | nein, läuft immer |
-| Simulationen, Isaac-Viewer, Training, Environment Builder | PC mit NVIDIA-GPU | **ja**, dafür ist dieses Paket |
+| Simulationen, Isaac-Viewer, Training, KI-Assistent | PC mit NVIDIA-GPU | **ja**, dafür ist dieses Paket |
 
 ## Auf dem neuen Rechner
 
@@ -36,9 +36,9 @@ funktionieren). Ohne GPU läuft nur MuJoCo, auf der CPU.
 
 Das Skript darf mehrfach laufen; was schon erledigt ist, wird übersprungen.
 
-Der Environment Builder braucht danach einmal ein neues Passwort: im Terminal
+Der Assistent braucht zum Bauen und Ändern von Code danach einmal ein neues Passwort: im Terminal
 `touch ~/.local/share/mujocoweb-builder/allow-setup` ausführen und auf der
-Website im Reiter „Environment Builder“ ein Passwort festlegen.
+Website im Assistenten unter „Sign in“ ein Passwort festlegen.
 
 ## Wenn der alte PC wieder läuft
 
@@ -51,7 +51,7 @@ systemctl --user disable mujocoweb-quick-tunnel mujocoweb-backend mujocoweb-isaa
 ```
 
 Änderungen, die auf dem Ersatzrechner entstanden sind (z. B. durch den
-Environment Builder), vorher dort committen und pushen, dann auf dem alten PC
+KI-Assistent), vorher dort committen und pushen, dann auf dem alten PC
 `git pull` in beiden Projektordnern.
 
 ## AIbot auf einem anderen Rechner weiterentwickeln

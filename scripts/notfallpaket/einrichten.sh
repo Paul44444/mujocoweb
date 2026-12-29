@@ -124,7 +124,7 @@ ask_secret() {  # Name, Erklärung
     echo
     [[ -n "$value" ]] && printf '%s=%s\n' "$1" "$value" >> "$ENV_FILE"
 }
-ask_secret ANTHROPIC_API_KEY "für den Environment Builder, aus console.anthropic.com"
+ask_secret ANTHROPIC_API_KEY "für den KI-Assistenten, aus console.anthropic.com"
 ask_secret OPENAI_API_KEY "optional, für den alten Python-Assistenten"
 if ! grep -q '^EDITOR_TOKEN=' "$ENV_FILE"; then
     printf 'EDITOR_TOKEN=%s\n' "$(openssl rand -hex 32)" >> "$ENV_FILE"

@@ -159,7 +159,7 @@ h1 {
     bottom: 14px;
     display: flex;
     width: min(470px, calc(100% - 80px));
-    height: min(540px, calc(100% - 28px));
+    height: min(620px, calc(100% - 28px));
     min-height: 360px;
     flex-direction: column;
     overflow: hidden;
@@ -2846,6 +2846,50 @@ body.panel-open {
 .builder-loading {
     margin: auto;
 }
+
+/* Assistant: menu, progress, sign-in and Markdown in the conversation */
+.as-menu { position: relative; }
+.as-menu > summary { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid #3f3f46; border-radius: 8px; background: #18181b; color: #e4e4e7; cursor: pointer; list-style: none; }
+.as-menu > summary::-webkit-details-marker { display: none; }
+.as-menu-list { position: absolute; z-index: 3; top: 36px; right: 0; display: grid; min-width: 180px; padding: 5px; border: 1px solid #3f3f46; border-radius: 10px; background: #18181b; box-shadow: 0 12px 34px rgba(0, 0, 0, .6); }
+.as-menu-list button { padding: 8px 10px; border: 0; border-radius: 7px; background: none; color: #e4e4e7; font: 0.79rem Inter, system-ui, sans-serif; text-align: left; cursor: pointer; }
+.as-menu-list button:hover, .as-menu-list button:focus-visible { background: #27272a; }
+.as-examples { display: grid; gap: 7px; margin-top: 16px; }
+.as-examples button { padding: 9px 12px; border: 1px solid #3f3f46; border-radius: 9px; background: #18181b; color: #e4e4e7; font: 0.79rem/1.4 Inter, system-ui, sans-serif; text-align: left; cursor: pointer; }
+.as-examples button:hover, .as-examples button:focus-visible { border-color: #84cc16; }
+.as-progress { margin: 2px 0 8px; color: #c4c4cc; font-size: 0.78rem; line-height: 1.5; white-space: pre-wrap; }
+.as-activity { padding: 8px 14px; border-top: 1px solid #27272a; }
+.as-activity[hidden], .as-signin[hidden] { display: none; }
+.as-line { display: flex; flex-wrap: wrap; gap: 2px 9px; color: #a1a1aa; font-size: 0.75rem; }
+.as-line b { color: #bef264; }
+.as-clock { color: #e4e4e7; font-variant-numeric: tabular-nums; }
+.as-detail { overflow: hidden; margin-top: 4px; color: #a1a1aa; font: 0.7rem ui-monospace, SFMono-Regular, Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.as-signin { padding: 12px 14px; border-top: 1px solid rgba(163, 230, 53, .4); background: #14180d; }
+.as-signin strong { color: #f4f4f5; font-size: 0.85rem; }
+.as-signin p { margin: 4px 0 9px; color: #c4c4cc; font-size: 0.76rem; line-height: 1.45; }
+.as-signin-row { display: flex; gap: 8px; }
+.as-signin-row input { flex: 1 1 0; min-width: 0; }
+.as-buttons { display: grid; gap: 6px; }
+.as-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 12px 10px; }
+.as-model { height: 28px; padding: 0 6px; border: 1px solid #3f3f46; border-radius: 8px; background: #18181b; color: #e4e4e7; font: 0.73rem Inter, system-ui, sans-serif; }
+.as-access { padding: 0; border: 0; background: none; color: #bef264; font: 0.71rem Inter, system-ui, sans-serif; text-decoration: underline; cursor: pointer; }
+.as-access.on { color: #a1a1aa; text-decoration: none; cursor: default; }
+.as-menu > summary:focus-visible, .as-access:focus-visible, .as-model:focus-visible { outline: 2px solid #a3e635; outline-offset: 2px; }
+.ai-assistant-launcher.busy { animation: assistant-pulse 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .ai-assistant-launcher.busy { animation: none; border-color: #bef264; } }
+.md { color: #e4e4e7; font: 0.8rem/1.55 Inter, system-ui, sans-serif; overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 8px; white-space: pre-wrap; }
+.md h4 { margin: 12px 0 5px; color: #f4f4f5; font-size: 0.84rem; }
+.md ul, .md ol { margin: 0 0 8px; padding-left: 19px; }
+.md li { margin: 2px 0; }
+.md code { padding: 1px 4px; border-radius: 4px; background: #09090b; font: 0.92em ui-monospace, SFMono-Regular, Consolas, monospace; }
+.md pre { overflow: auto; margin: 0 0 8px; padding: 9px 10px; border-radius: 8px; background: #09090b; font: 0.72rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre; }
+.md a { color: #bef264; }
+.md-table { overflow-x: auto; margin-bottom: 8px; }
+.md table { border-collapse: collapse; font-size: 0.75rem; }
+.md th, .md td { padding: 4px 9px; border-bottom: 1px solid #3f3f46; text-align: left; vertical-align: top; }
 
 /* Cloud GPU panel */
 .cloud-panel { width: min(860px, calc(100vw - 48px)); }

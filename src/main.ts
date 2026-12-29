@@ -5,7 +5,8 @@ import {defaultHighlightStyle, syntaxHighlighting} from "@codemirror/language";
 import {EditorState} from "@codemirror/state";
 import {EditorView, keymap} from "@codemirror/view";
 import {captureEvent, initializeAnalytics} from "./analytics";
-import {initBuilder} from "./builder";
+import {initAssistant} from "./assistant";
+import {clickControl, listControls, setControl} from "./pagecontrol";
 import {cloudJobDetail, initCloud} from "./cloud";
 import {initTrainingProgress} from "./trainingprogress";
 import {icon, initTooltips} from "./icons";
@@ -667,9 +668,9 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l1.45 5.05L18.5 8.5l-5.05 1.45L12 15l-1.45-5.05L5.5 8.5l5.05-1.45L12 2Z"/><path d="M19 14l.8 2.7 2.7.8-2.7.8L19 21l-.8-2.7-2.7-.8 2.7-.8L19 14Z"/></svg>
     <span>AI</span>
   </button>
-  <aside id="aiAssistantPanel" class="ai-assistant-panel" aria-label="AI assistant" hidden>
+  <aside id="aiAssistantPanel" class="ai-assistant-panel builder-mode" aria-label="AI assistant" hidden>
     <header class="ai-assistant-header">
-      <div><span class="panel-eyebrow">AI assistant</span><strong>Simulation copilot</strong></div>
+      <div><span class="panel-eyebrow">AI assistant</span><strong>Robotics lab assistant</strong></div>
       <div class="ai-assistant-actions">
         <button id="aiAssistantClearButton" type="button" title="Clear conversation">Clear</button>
         <button id="aiAssistantMaximizeButton" type="button" title="Maximize assistant" aria-label="Maximize assistant">↗</button>
@@ -677,10 +678,10 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
       </div>
     </header>
     <div class="ai-mode-tabs" role="tablist" aria-label="Assistant mode">
-      <button id="aiModeChat" type="button" role="tab" aria-selected="true">Chat</button>
-      <button id="aiModeBuilder" type="button" role="tab" aria-selected="false">Environment Builder</button>
+      <button id="aiModeBuilder" type="button" role="tab" aria-selected="true" title="Does things for you: simulations, trainings, GPUs, new environments">Assistant</button>
+      <button id="aiModeChat" type="button" role="tab" aria-selected="false" title="Answers questions only; also works when the simulation PC is off">Quick chat</button>
     </div>
-    <div id="aiBuilderView" class="ai-builder-view" hidden></div>
+    <div id="aiBuilderView" class="ai-builder-view"></div>
     <div class="ai-assistant-context">
       <span aria-hidden="true">◉</span><span id="aiAssistantContext">Isaac Lab · no source file selected</span>
       <label class="ai-model-picker" title="Which AI model answers"><span class="sr-only">AI model</span><select id="aiAssistantModel"><option value="claude-opus-5-6">Claude Opus 5.6</option><option value="claude-opus-5-5" selected>Claude Opus 5.5</option><option value="claude-sonnet-5-5">Claude Sonnet 5.5</option><option value="claude-haiku-5-5">Claude Haiku 5.5</option><option value="gpt-5.4-mini">GPT-5.4 mini</option></select></label>
@@ -695,7 +696,7 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
         <button id="aiAssistantSendButton" type="submit">Send</button>
       </div>
     </form>
-    <p class="ai-assistant-note">Safety-checked and rate-limited · <span id="aiAssistantQuota">file sharing is off</span>. The assistant never saves or executes code automatically.</p>
+    <p class="ai-assistant-note">Safety-checked and rate-limited · <span id="aiAssistantQuota">file sharing is off</span>. The quick chat only answers; the Assistant tab does things for you.</p>
   </aside>
 `;
 
@@ -1663,13 +1664,8 @@ function setAssistantOpen(open: boolean): void {
         updateAssistantContext();
         renderAssistantMessages();
         void loadAssistantModels();
-        if (aiAssistantPanel.classList.contains("builder-mode")) {
-            aiAssistantPanel.classList.add("maximized");
-            aiAssistantMaximizeButton.textContent = "↘";
-            aiAssistantMaximizeButton.title = "Restore assistant";
-            environmentBuilder.show();
-        }
-        window.setTimeout(() => aiAssistantInput.focus(), 0);
+        if (aiAssistantPanel.classList.contains("builder-mode")) assistant.show();
+        else window.setTimeout(() => aiAssistantInput.focus(), 0);
     } else {
         aiAssistantPanel.classList.remove("maximized");
         aiAssistantMaximizeButton.textContent = "↗";
@@ -2380,30 +2376,109 @@ async function loadBoardTile(tile: TileRef): Promise<void> {
     }
     await waitForFirstFrame(120_000);
 }
-const environmentBuilder = initBuilder({root: aiBuilderView, url: backendHttpUrl, refreshBackend: refreshPublishedBackendUrl});
+/** Shows a picture of the simulation to the assistant, small enough to send. */
+async function simulationScreenshot(): Promise<string | null> {
+    if (!simulationImage.classList.contains("visible") || !simulationImage.naturalWidth) return null;
+    const scale = Math.min(1, 960 / simulationImage.naturalWidth);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(simulationImage.naturalWidth * scale);
+    canvas.height = Math.round(simulationImage.naturalHeight * scale);
+    canvas.getContext("2d")!.drawImage(simulationImage, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.82).split(",")[1] ?? null;
+}
+/** A task that was just built is not in this page's list yet. */
+async function knownIsaacTask(task: string): Promise<IsaacTask> {
+    if (!isIsaacTask(task)) setIsaacTasks((await trainingRequest<{tasks: unknown}>("/tasks")).tasks);
+    if (!isIsaacTask(task)) throw new Error(`There is no Isaac Lab task “${task}”.`);
+    return task;
+}
+const assistant = initAssistant({
+    root: aiBuilderView,
+    launcher: aiAssistantLauncher,
+    url: backendHttpUrl,
+    refreshBackend: refreshPublishedBackendUrl,
+    quickChat: () => setAssistantMode("chat"),
+    screenshot: simulationScreenshot,
+    page: () => ({
+        user: sceneUserInput.value.trim() || "Guest",
+        engine: selectedSimulationEngine,
+        task: selectedSimulationEngine === "isaaclab" ? selectedIsaacTask : selectedTaskId,
+        simulation: socket?.readyState === WebSocket.OPEN ? "running" : "not running",
+        checkpoint: activePolicyCheckpoint ?? "",
+        "open file": workbench.classList.contains("editor-open") ? editorFileId : "",
+        "scene objects": sceneAssets.length ? sceneAssets.map((asset) => asset.asset).join(", ") : "",
+    }),
+    actions: {
+        show_simulation: async ({engine, task}) => {
+            const name = String(task ?? "");
+            if (engine === "mujoco") {
+                if (!(name in taskCatalog)) throw new Error(`MuJoCo tasks: ${Object.keys(taskCatalog).join(", ")}.`);
+                await loadBoardTile({engine: "mujoco", task: name});
+            } else await loadBoardTile({engine: "isaaclab", task: await knownIsaacTask(name)});
+            if (!simulationImage.classList.contains("visible")) throw new Error(`No picture arrived. Status: ${statusText.textContent}`);
+            return `The page shows ${name}. Status: ${statusText.textContent}`;
+        },
+        play_checkpoint: async ({task, checkpoint}) => {
+            const id = String(checkpoint ?? "");
+            await playTrainingCheckpoint(await knownIsaacTask(String(task ?? "")), id);
+            if (activePolicyCheckpoint !== id) throw new Error(statusText.textContent || "The checkpoint was not loaded.");
+            return `${id} now controls the robot in the live simulation.`;
+        },
+        load_scene: async ({name, assets, save}) => {
+            if (!Array.isArray(assets) || !assets.length) throw new Error("assets must be a list with at least one object.");
+            const numbers = (value: unknown, fallback: number[]): number[] => Array.isArray(value) && value.length === 3 && value.every((item) => Number.isFinite(Number(item))) ? value.map(Number) : fallback;
+            pendingSceneProposal = {
+                name: String(name ?? "Assistant scene").replace(/[^A-Za-z0-9 _-]/g, " ").trim().slice(0, 48) || "Assistant scene", summary: "", warnings: [],
+                assets: (assets as Record<string, unknown>[]).slice(0, 16).map((asset, index) => {
+                    const kind = String(asset.asset);
+                    if (!["box", "sphere", "cylinder", "hammer", "kuka_allegro"].includes(kind)) throw new Error(`Unknown object “${kind}”.`);
+                    const big = kind === "hammer" || kind === "kuka_allegro";
+                    return {...asset, id: /^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(String(asset.id)) ? String(asset.id) : `${kind}-${index + 1}`, asset: kind,
+                        position: numbers(asset.position, [0.5, 0, 0.05]), rotation: numbers(asset.rotation, [0, 0, 0]),
+                        scale: numbers(asset.scale, big ? [1, 1, 1] : [0.04, 0.04, 0.04]), color: numbers(asset.color, [0.15, 0.55, 0.95])} as SceneAsset;
+                }),
+            };
+            await applyAssistantScene(save === true);
+            await new Promise((resolve) => window.setTimeout(resolve, 2500));
+            return `${sceneAssets.length} objects are in the scene editor. ${sceneMessage.textContent ?? ""} Status: ${statusText.textContent}`;
+        },
+        show_training: async ({run}) => {
+            document.querySelector<HTMLButtonElement>("#cloudButton")!.click();
+            if (!run) return "The training panel is open.";
+            return trainingProgress.open(String(run));
+        },
+        open_checkpoint_tree: async ({run}) => { trainingProgress.openTree(String(run ?? "")); return "The checkpoint tree is open."; },
+        open_file: async ({file_id, line}) => {
+            setEditorOpen(true);
+            const previous = currentEditorLocation();
+            if (previous) editorBackHistory.push(previous);
+            editorFileId = String(file_id ?? "");
+            editorRevision = "";
+            await loadEditorFile();
+            if (!editorRevision) throw new Error("This file could not be opened. File ids look like dapg:task_catalog.py; see /api/editor/tree.");
+            if (line && editorView) {
+                const target = editorView.state.doc.line(Math.min(Math.max(1, Number(line)), editorView.state.doc.lines)).from;
+                editorView.dispatch({selection: {anchor: target}, scrollIntoView: true});
+            }
+            updateEditorHistoryButtons();
+            return `${editorFileId} is open in the code editor.`;
+        },
+        controls: async ({filter}) => listControls(String(filter ?? "")),
+        click: ({ref}) => clickControl(ref),
+        set: ({ref, value}) => setControl(ref, value),
+    },
+});
 function setAssistantMode(mode: "chat" | "builder"): void {
     const builder = mode === "builder";
     aiAssistantPanel.classList.toggle("builder-mode", builder);
     aiBuilderView.hidden = !builder;
     aiModeChat.setAttribute("aria-selected", String(!builder));
     aiModeBuilder.setAttribute("aria-selected", String(builder));
-    localStorage.setItem("mujocoweb-ai-assistant-mode", mode);
-    if (builder) {
-        // The Builder shows a lot at once: give it the large panel.
-        aiAssistantPanel.classList.add("maximized");
-        aiAssistantMaximizeButton.textContent = "↘";
-        aiAssistantMaximizeButton.title = "Restore assistant";
-        environmentBuilder.show();
-    }
+    if (builder) assistant.show();
+    else aiAssistantInput.focus();
 }
 aiModeChat.addEventListener("click", () => setAssistantMode("chat"));
 aiModeBuilder.addEventListener("click", () => setAssistantMode("builder"));
-if (localStorage.getItem("mujocoweb-ai-assistant-mode") === "builder") {
-    aiAssistantPanel.classList.add("builder-mode");
-    aiBuilderView.hidden = false;
-    aiModeChat.setAttribute("aria-selected", "false");
-    aiModeBuilder.setAttribute("aria-selected", "true");
-}
 function updateFileSharingNote(): void {
     aiAssistantQuota.textContent = aiAssistantIncludeFile.checked
         ? `the open file will be shared with ${aiAssistantModel.value.startsWith("claude") ? "Anthropic" : "OpenAI"}`

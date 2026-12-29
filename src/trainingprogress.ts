@@ -106,7 +106,7 @@ function formatValue(value: number): string {
     return magnitude >= 100 ? value.toFixed(0) : magnitude >= 10 ? value.toFixed(1) : magnitude >= 0.1 || !magnitude ? value.toFixed(2) : value.toFixed(4);
 }
 
-export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTMLElement; setCloud(adapter: CloudAdapter): void; refresh(): void; setTask(engine: string, task: string): void } {
+export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTMLElement; setCloud(adapter: CloudAdapter): void; refresh(): void; setTask(engine: string, task: string): void; open(run: string): Promise<string>; openTree(run: string): void } {
     const root = el("section", "tp");
     root.setAttribute("aria-label", "Training progress");
 
@@ -1718,6 +1718,23 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             renderWaits(allSeries());
             void refreshCloudChecked();
         },
+        /** Show one run in chart, list and checkpoint table; RunPod runs are named cloud-<job>. */
+        async open(run: string): Promise<string> {
+            const id = run.replace(/^cloud-/, "");
+            const known = (): Series | undefined => allSeries().find((item) => item.id === id);
+            if (!known()) await refreshLocal();
+            const item = known();
+            if (!item) throw new Error(`There is no run ${id} among the newest runs on the page.`);
+            showRun(item.key, item.task);
+            view = null;
+            if (!checked.has(item.key) && checked.size >= MAX_COMPARE) checked.delete(checked.keys().next().value!);
+            check(item.key);
+            if (item.source === "cloud") await refreshCloudChecked();
+            render();
+            tableBox.open = true;
+            return `“${item.name}” is shown in the training panel (${item.status}).`;
+        },
+        openTree(run: string): void { tree.open(run.includes("/") ? run : `${run}/`); },
         refresh(): void { void refreshLocal(); void loadStartOptions(resumeSelect.value); },
         setTask(engine: string, task: string): void {
             // Follows the task chosen in "Environments & tasks" / the simulation.
