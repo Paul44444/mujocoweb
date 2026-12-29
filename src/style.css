@@ -102,6 +102,7 @@ h1 {
     height: calc(100dvh - 91px);
     min-height: 620px;
     transition: grid-template-columns 0.4s ease;
+    scroll-margin-top: 16px;
 }
 
 .sr-only {
@@ -704,6 +705,7 @@ h1 {
 }
 
 .simulation-card {
+    scroll-margin-top: 16px;
     display: flex;
     height: 100%;
     min-height: 0;

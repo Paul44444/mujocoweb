@@ -86,13 +86,14 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   <main class="page">
     <section id="demo-section" class="tab-content active">
       <section class="hero">
-        <p class="eyebrow">DAPG · MuJoCo · RoboHive · Cloud Robotics</p>
-        <h1>Dexterous Hand Manipulation</h1>
+        <p class="eyebrow">Isaac Lab · MuJoCo · RunPod GPUs</p>
+        <h1>Virtual Robotics Lab</h1>
         <p class="description">
-          Experience a trained DAPG (Demo Augmented Policy Gradient) policy performing complex manipulation tasks.
-          Real-time physics simulation powered by MuJoCo, streamed from cloud to browser.
+          Build scenes, train robot policies on this PC or on rented GPUs, and watch them run live in the browser.
         </p>
       </section>
+
+      <div id="taskBoard"></div>
 
       <div id="workbench" class="workbench">
         <aside id="editorLogsPanel" class="workbench-logs" aria-label="Backend logs">
@@ -276,8 +277,6 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
       </section>
         </div>
       </div>
-
-      <div id="taskBoard"></div>
 
       <div id="cloudDock" class="cloud-dock"></div>
 
@@ -2791,6 +2790,30 @@ window.setInterval(() => {
 document.querySelector<HTMLButtonElement>("#taskBoardButton")!.addEventListener("click", () => {
     document.querySelector<HTMLElement>("#taskBoard")!.scrollIntoView({behavior: "smooth", block: "start"});
 });
+
+// The page opens at the live simulation; the overview above it is one scroll up.
+// The overview still grows while its tiles load, so the position is held until
+// the visitor does something (after that the browser keeps the place itself).
+(function openAtSimulation(): void {
+    window.history.scrollRestoration = "manual";
+    const hold = (): void => {
+        let top = -16;
+        // offsetTop ignores the page's fade-in shift, unlike getBoundingClientRect.
+        for (let node: HTMLElement | null = workbench; node; node = node.offsetParent as HTMLElement | null) top += node.offsetTop;
+        window.scrollTo({top, behavior: "instant"});
+    };
+    const observer = new ResizeObserver(hold);
+    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    const release = (): void => {
+        observer.disconnect();
+        for (const name of inputs) window.removeEventListener(name, release, true);
+    };
+    for (const name of inputs) window.addEventListener(name, release, {capture: true, passive: true});
+    window.setTimeout(release, 15000);
+    hold();
+    observer.observe(document.querySelector<HTMLElement>("#taskBoard")!);
+    observer.observe(document.querySelector<HTMLElement>(".hero")!);
+})();
 
 async function waitForFirstFrame(timeoutMs: number): Promise<void> {
     simulationImage.classList.remove("visible");
