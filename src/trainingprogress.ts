@@ -472,7 +472,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     const making = new Map<string, { since: number; before: Set<string> }>(); // runs asked for a checkpoint
     const stopping = new Map<string, number>(); // runs asked to stop, since when
     let playingWait: Wait | null = null;
-    const imitationSeen = new Map<string, { at: number; epoch: number }>();
+    const imitationSeen = new Map<string, { at: number; first: number; passed: number; since: number }>();
     let preparingWait: Wait | null = null; // a checkpoint is being fetched to be trained further
     const watched = new Map<string, { wait: Wait; seen: number }>();
     /** A time of the server or the rented GPU on this browser's clock. */
@@ -500,13 +500,20 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         if (item.points.length || item.status === "paused") return null;
         const imitating = item.info.imitating;
         if (imitating?.epochs) {
-            // How fast the epochs go is measured from the first one seen here.
-            const first = imitationSeen.get(item.key) ?? { at: Date.now(), epoch: imitating.epoch };
-            imitationSeen.set(item.key, first);
-            const pace = imitating.epoch > first.epoch ? (Date.now() - first.at) / 1000 / (imitating.epoch - first.epoch) : 0.1;
-            return { title: `“${item.name}” is imitating the demonstrations`, since: first.at,
-                reason: `Epoch ${imitating.epoch} of ${imitating.epochs}. Reinforcement learning starts by itself afterwards.`,
-                seconds: Math.max(2, (Date.now() - first.at) / 1000 + (imitating.epochs - imitating.epoch) * pace) };
+            // The epochs take seconds; the time goes into six test runs in the simulation:
+            // after each fifth of the epochs (four times) and two at the end.
+            const { epoch, epochs } = imitating, fifth = Math.max(1, Math.floor(epochs / 5)), now = Date.now();
+            const passed = Math.min(4, Math.max(0, Math.ceil(epoch / fifth) - 1)), testing = epoch % fifth === 0 || epoch === epochs;
+            const seen = imitationSeen.get(item.key) ?? { at: now, first: passed, passed, since: now };
+            const pace = `imitate:${item.source}:${item.task}`;
+            if (passed > seen.passed) {
+                Object.assign(seen, { passed, since: now });
+                learnDuration(pace, (now - seen.at) / 1000 / (passed - seen.first));
+            }
+            imitationSeen.set(item.key, seen);
+            return { title: `“${item.name}” is imitating the demonstrations`, since: seen.at,
+                reason: `Epoch ${epoch} of ${epochs}${testing ? ", now testing in the simulation how well the policy repeats the movement" : ""}. Six such tests take most of the time (${passed} done); then reinforcement learning starts by itself.`,
+                seconds: Math.max((now - seen.at) / 1000 + 2, (seen.since - seen.at) / 1000 + (6 - passed) * expected(pace, 35)) };
         }
         const learn = `start:${item.source}:${item.task}`;
         const startup = expected(learn, 30);
