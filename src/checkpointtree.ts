@@ -229,8 +229,8 @@ export function initCheckpointTree(deps: TreeDeps): { open(id: string): void } {
         }));
         for (const more of cards.querySelectorAll<HTMLElement>(".ct-more")) {
             const node = nodes.find((item) => item.id === more.dataset.before)!;
-            more.style.left = `${(node.from!.x + CARD.width + node.x) / 2 + origin.x}px`;
-            more.style.top = `${(node.from!.y + node.y + CARD.height) / 2 + origin.y}px`;
+            more.style.left = `${node.x - (STEP.x - CARD.width) / 2 + origin.x}px`;
+            more.style.top = `${node.y + CARD.height / 2 + origin.y}px`;
         }
     }
 
