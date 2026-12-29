@@ -61,7 +61,7 @@ type Node = {
     column: number; lane: number; x: number; y: number;
 };
 
-const CARD = { width: 172, height: 62 }, STEP = { x: 236, y: 118 }, MARGIN = 40, SHORT_RUN = 4;
+const CARD = { width: 172, height: 62 }, STEP = { x: 226, y: 112 }, MARGIN = 40, SHORT_RUN = 2;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
     const node = document.createElement(tag);

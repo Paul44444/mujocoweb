@@ -3268,7 +3268,7 @@ body.panel-open {
 .tp-tree svg { width: 14px; height: 14px; display: block; }
 .tp-table td .secondary-button.tp-tree { display: inline-flex; vertical-align: middle; }
 .tp-found td { background: rgba(118, 185, 0, .18); }
-.ct-overlay { position: fixed; inset: 0; z-index: 5000; display: grid; place-items: center; padding: 20px; background: rgba(0, 0, 0, .66); }
+.ct-overlay { position: fixed; inset: 0; z-index: 5000; display: grid; place-items: center; padding: 20px; background: rgba(0, 0, 0, .66); color-scheme: dark; }
 .ct-overlay[hidden] { display: none; }
 .ct-window { display: flex; flex-direction: column; width: min(1500px, 100%); height: min(900px, 100%); border: 1px solid #3f3f46; border-radius: 14px; background: #121216; color: #e4e4e7; box-shadow: 0 24px 80px rgba(0, 0, 0, .6); overflow: hidden; text-align: left; }
 .ct-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 20px; padding: 14px 16px 10px; }
@@ -3293,7 +3293,7 @@ body.panel-open {
 .ct-lines path { fill: none; stroke: #71717a; stroke-width: 2; }
 .ct-lines path.branch { stroke: #76b900; }
 .ct-node { position: absolute; width: 172px; height: 62px; }
-.ct-run { position: absolute; left: 2px; right: 0; bottom: calc(100% + 4px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .74rem; color: #a1a1aa; }
+.ct-run { position: absolute; left: 2px; right: -44px; bottom: calc(100% + 4px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .74rem; color: #a1a1aa; }
 .ct-run.live { color: #bef264; }
 .ct-card { display: grid; align-content: center; gap: 3px; width: 100%; height: 100%; padding: 8px 12px; border: 1px solid #3f3f46; border-radius: 10px; background: #1c1c21; color: #e4e4e7; font: inherit; text-align: left; }
 button.ct-card { cursor: grab; touch-action: none; user-select: none; }
@@ -3308,7 +3308,7 @@ button.ct-card.dragging { cursor: grabbing; box-shadow: 0 10px 26px rgba(0, 0, 0
 .ct-start, .ct-none { justify-items: center; border-style: dashed; background: #121216; color: #a1a1aa; font-size: .78rem; }
 .ct-more { position: absolute; transform: translate(-50%, -50%); padding: 2px 7px; border: 1px solid #3f3f46; border-radius: 999px; background: #27272a; color: #d4d4d8; font-size: .7rem; cursor: pointer; }
 .ct-more:hover { background: #3f3f46; }
-.ct-detail { display: grid; align-content: start; gap: 10px; padding: 16px; border-left: 1px solid #27272a; overflow-y: auto; }
+.ct-detail { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; padding: 16px; border-left: 1px solid #27272a; overflow-y: auto; }
 .ct-detail-title { font-size: 1rem; overflow-wrap: anywhere; }
 .ct-rename { display: flex; gap: 6px; }
 .ct-rename input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #3f3f46; border-radius: 8px; background: #18181b; color: #e4e4e7; font: inherit; font-size: .84rem; }
@@ -3317,6 +3317,7 @@ button.ct-card.dragging { cursor: grabbing; box-shadow: 0 10px 26px rgba(0, 0, 0
 .ct-detail dt { color: #a1a1aa; }
 .ct-detail dd { margin: 0; overflow-wrap: anywhere; }
 .ct-actions { display: grid; gap: 7px; }
+.ct-actions button { padding: 9px 12px; font-size: .86rem; }
 @media (max-width: 800px) {
     .ct-overlay { padding: 8px; }
     .ct-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 45%); }

@@ -1104,6 +1104,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                 cell.append(treeButton("secondary-button tp-tree", item, checkpoint.name));
                 row.append(cell);
                 row.dataset.checkpoint = checkpoint.id;
+                if (checkpoint.id === foundCheckpoint) row.classList.add("tp-found");
                 table.append(row);
             }
         }
@@ -1148,6 +1149,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
 
     // Names people gave to checkpoints in the tree, shown wherever a checkpoint is listed.
     let ownNames: Record<string, string> = {};
+    let foundCheckpoint = ""; // marked in the table after "Show in the list"
     function ownName(id: string): string {
         return ownNames[id] ? `${ownNames[id]} · ` : "";
     }
@@ -1239,10 +1241,10 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
             if (!checked.has(item.key) && checked.size >= MAX_COMPARE) checked.delete(checked.keys().next().value!);
             check(item.key);
             if (item.source === "cloud") await refreshCloudChecked();
+            foundCheckpoint = `${item.source === "cloud" ? "cloud-" : ""}${item.id}/${name}`;
             render();
             tableBox.open = true;
-            const row = table.querySelector<HTMLElement>(`[data-checkpoint="${CSS.escape(`${item.source === "cloud" ? "cloud-" : ""}${item.id}/${name}`)}"]`);
-            row?.classList.add("tp-found");
+            const row = table.querySelector<HTMLElement>(".tp-found");
             (row ?? body).scrollIntoView({ behavior: "smooth", block: "center" });
         }),
         format: formatValue,
