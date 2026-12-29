@@ -3333,3 +3333,9 @@ button.ct-card.dragging { cursor: grabbing; box-shadow: 0 10px 26px rgba(0, 0, 0
 .site-gate button:disabled { opacity: .55; cursor: default; }
 .site-gate input:focus-visible, .site-gate button:focus-visible { outline: 2px solid #a3e635; outline-offset: 2px; }
 .site-gate-message { min-height: 3em; margin: 12px 0 0; color: #e4e4e7; font-size: 0.85rem; line-height: 1.45; }
+
+/* The simulation alone on the whole screen */
+.simulation-window:fullscreen { border: 0; border-radius: 0; background: #000; }
+.simulation-window:not(:fullscreen) .fullscreen-only { display: none; }
+.simulation-window:fullscreen #simulationImage { object-fit: contain; }
+.simulation-window .fullscreen-only[hidden] { display: none; }

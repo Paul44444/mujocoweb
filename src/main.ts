@@ -231,6 +231,9 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
           <div class="camera-controls" aria-label="Camera controls">
             <span id="cameraHelp">Drag to orbit · Scroll or pinch to zoom</span>
             <button id="resetCameraButton" class="icon-only" type="button" disabled data-tip="Reset camera view" aria-label="Reset camera view">${icon("focus")}</button>
+            <button id="fullscreenPlayButton" class="fullscreen-only" type="button"></button>
+            <button id="fullscreenResetButton" class="icon-only fullscreen-only" type="button" data-tip="Reset robot and task object (camera stays)" aria-label="Reset robot and task object">${icon("reset")}</button>
+            <button id="fullscreenButton" class="icon-only" type="button"></button>
           </div>
         </div>
 
@@ -694,6 +697,9 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   </aside>
 `;
 
+const fullscreenButton = document.querySelector<HTMLButtonElement>("#fullscreenButton")!;
+const fullscreenPlayButton = document.querySelector<HTMLButtonElement>("#fullscreenPlayButton")!;
+const fullscreenResetButton = document.querySelector<HTMLButtonElement>("#fullscreenResetButton")!;
 const startButton =
     document.querySelector<HTMLButtonElement>("#startButton")!;
 const episodeResetButton = document.querySelector<HTMLButtonElement>("#episodeResetButton")!;
@@ -3237,6 +3243,25 @@ function setPolicyEvaluationActive(active: boolean): void {
         : "Demo start disabled — Start and Reset use the normal randomized environment", "connected");
 }
 
+/** The simulation alone on the whole screen, without the browser's tabs. */
+function updateFullscreenButton(): void {
+    const active = document.fullscreenElement === simulationWindow;
+    fullscreenButton.innerHTML = icon(active ? "minimize" : "maximize");
+    fullscreenButton.dataset.tip = active ? "Leave full screen (Esc)" : "Full screen";
+    fullscreenButton.setAttribute("aria-label", fullscreenButton.dataset.tip);
+    fullscreenResetButton.hidden = episodeResetButton.hidden;
+    if (selectedSceneAsset >= 0) renderSceneGizmo();
+}
+
+async function toggleFullscreen(): Promise<void> {
+    try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await simulationWindow.requestFullscreen({navigationUI: "hide"});
+    } catch {
+        setStatus("The browser did not allow full screen. Please click the button again.", "error");
+    }
+}
+
 function updatePlaybackButton(): void {
     const icon = startButton.querySelector<HTMLElement>(".playback-icon")!;
     const label = startButton.querySelector<HTMLElement>(".playback-label")!;
@@ -3245,6 +3270,7 @@ function updatePlaybackButton(): void {
     icon.className = `playback-icon ${runningSession && !isPaused ? "pause-icon" : "play-icon"}`;
     label.textContent = runningSession && !isPaused ? "Stop simulation" : "Start simulation";
     startButton.setAttribute("aria-label", label.textContent);
+    fullscreenPlayButton.textContent = label.textContent;
     sceneEditButton.hidden = !connected || editorPreviewActive;
 }
 
@@ -3640,6 +3666,12 @@ function displayFrame(frameBlob: Blob): void {
 }
 
 startButton.addEventListener("click", handlePlaybackButton);
+fullscreenPlayButton.addEventListener("click", () => startButton.click());
+fullscreenResetButton.addEventListener("click", () => episodeResetButton.click());
+fullscreenButton.hidden = !document.fullscreenEnabled;
+fullscreenButton.addEventListener("click", () => void toggleFullscreen());
+document.addEventListener("fullscreenchange", updateFullscreenButton);
+updateFullscreenButton();
 episodeResetButton.addEventListener("click", () => {
     const evaluationReset = policyEvaluationActive && Boolean(policyEvaluationDemoSelect.value) && Boolean(activePolicyCheckpoint);
     if (evaluationReset) {
