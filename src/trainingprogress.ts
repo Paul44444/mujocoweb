@@ -484,7 +484,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
         const startup = expected(learn, 30);
         const starting = (from: number): Wait => ({ title: `Starting “${item.name}”`,
             reason: item.task === MUJOCO.id ? "The trainer loads the reference policy and simulates the first trajectories; the curve begins with the first iteration."
-                : "Isaac Sim is starting and building the scene; the curve begins with the first iteration.", since: from, seconds: startup, learn });
+                : "Isaac Lab is starting and building the scene; the curve begins with the first iteration.", since: from, seconds: startup, learn });
         if (item.source === "local") return starting(Math.min(Date.now(), item.createdAt));
         const job = cloudJobs.find((candidate) => candidate.id === item.id);
         const detail = cloudDetails.get(item.id);

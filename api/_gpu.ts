@@ -158,7 +158,18 @@ export async function terminatePod(podId: string): Promise<void> {
     await runpod(`mutation { podTerminate(input:{podId:${JSON.stringify(podId)}}) }`);
 }
 
+// Cloth tasks need a host with a recent driver; every other task runs on any host.
+// So a recent host is preferred, and any other one is taken when none is free.
 async function createPod(gpuId: string, cloud: Cloud, name: string, env: Record<string, string>, stopAt: Date) {
+    try {
+        return await requestPod(gpuId, cloud, name, env, stopAt, { minCudaVersion: "13.0" });
+    } catch (error) {
+        if (!(error instanceof HttpError) || error.message !== "supply") throw error;
+        return requestPod(gpuId, cloud, name, env, stopAt, {});
+    }
+}
+
+async function requestPod(gpuId: string, cloud: Cloud, name: string, env: Record<string, string>, stopAt: Date, host: { minCudaVersion?: string }) {
     const key = process.env.RUNPOD_API_KEY;
     if (!key) throw new HttpError(503, "Cloud GPUs are not configured (no RunPod key).");
     // The Isaac Lab image has its own ENTRYPOINT (the streaming app), so it is replaced.
@@ -172,7 +183,7 @@ async function createPod(gpuId: string, cloud: Cloud, name: string, env: Record<
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
         body: JSON.stringify({
             name, image: IMAGE, cloud,
-            gpu: { id: gpuId, count: 1, ...HOST },
+            gpu: { id: gpuId, count: 1, ...HOST, ...host },
             disk: 60, ports: ["8000/http"], entrypoint: ["bash", "-c"], cmd: [boot],
             env: { ...env, JOB_CODE_REPO: CODE_REPO, JOB_CODE_REF: CODE_REF },
             stopAt: stopAt.toISOString().replace(/\.\d+Z$/, "Z"),

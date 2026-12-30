@@ -99,6 +99,22 @@
   "envs": 256
  },
  {
+  "id": "cloth_lift",
+  "title": "Lift a cloth",
+  "name": "Franka · lift a cloth",
+  "detail": "Grasp a hanging cloth and carry it to the goal",
+  "row": "Franka · Cloth",
+  "row_detail": "Soft textile physics with Isaac Lab 3.",
+  "tags": [
+   "Cloth physics",
+   "PPO"
+  ],
+  "seconds": 25,
+  "trainable": true,
+  "iterations": 3000,
+  "envs": 2048
+ },
+ {
   "id": "rack_five",
   "title": "Five tubes + incubator",
   "name": "Five Tubes + Incubator",
