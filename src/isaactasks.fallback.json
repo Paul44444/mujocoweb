@@ -147,7 +147,7 @@
   ],
   "seconds": 40,
   "trainable": true,
-  "iterations": 1500,
+  "iterations": 600,
   "envs": 512
  },
  {
