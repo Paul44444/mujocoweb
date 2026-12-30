@@ -115,6 +115,24 @@
   "envs": 2048
  },
  {
+  "id": "cloth_cotton",
+  "title": "Lift a cloth · Cotton",
+  "name": "Franka · lift a cotton cloth",
+  "detail": "Fine mesh and cotton that folds, drapes and rests on itself",
+  "row": "Franka · Cloth",
+  "row_detail": "Soft textile physics with Isaac Lab 3.",
+  "based_on": "Lift a cloth",
+  "tags": [
+   "Cloth physics",
+   "Fine mesh",
+   "PPO"
+  ],
+  "seconds": 40,
+  "trainable": true,
+  "iterations": 3000,
+  "envs": 512
+ },
+ {
   "id": "rack_five",
   "title": "Five tubes + incubator",
   "name": "Five Tubes + Incubator",
