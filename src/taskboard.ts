@@ -4,7 +4,8 @@
 // expected loading time (measured last time on this browser, else a default).
 
 import {passwordNeeded, siteToken} from "./gate";
-import {isaacTasks, onIsaacTasks} from "./isaactasks";
+import {isaacTask, isaacTasks, onIsaacTasks} from "./isaactasks";
+import {createSearchField} from "./searchfield";
 
 export type TileRef = {engine: "isaaclab" | "mujoco"; task: string};
 
@@ -117,20 +118,25 @@ export function initTaskBoard(options: {
         if (!loading) render();
     }
 
+    let hits: Set<string> | null = null; // result of the AI search; null = no search
+
     root.classList.add("task-board");
     root.innerHTML = `
       <header class="task-board-header">
         <div><h3>Environments &amp; tasks</h3><p>One row per environment. Click a tile to load it into the live simulation.</p></div>
         <button type="button" class="task-board-toggle" aria-expanded="true" data-tip="Collapse or expand the overview">▾</button>
       </header>
+      <div class="task-board-search"></div>
       <p class="task-board-status" aria-live="polite" hidden></p>
       <div class="task-board-rows"></div>`;
     const rowsEl = root.querySelector<HTMLElement>(".task-board-rows")!;
+    const searchEl = root.querySelector<HTMLElement>(".task-board-search")!;
     const statusEl = root.querySelector<HTMLElement>(".task-board-status")!;
     const toggle = root.querySelector<HTMLButtonElement>(".task-board-toggle")!;
     const collapsed = localStorage.getItem("mjw-task-board-collapsed") === "1";
     const setCollapsed = (value: boolean) => {
         rowsEl.hidden = value;
+        searchEl.hidden = value;
         toggle.setAttribute("aria-expanded", String(!value));
         toggle.textContent = value ? "▸" : "▾";
         try { localStorage.setItem("mjw-task-board-collapsed", value ? "1" : "0"); } catch { /* ignore */ }
@@ -160,7 +166,10 @@ export function initTaskBoard(options: {
 
     function render(): void {
         const active = options.getActive();
-        rowsEl.innerHTML = boardRows().map((row) => `
+        const rows = boardRows()
+            .map((row) => ({...row, tiles: row.tiles.filter((tile) => !hits || hits.has(keyOf(tile)))}))
+            .filter((row) => row.tiles.length);
+        rowsEl.innerHTML = !rows.length ? `<p class="task-board-empty">No task fits this search.</p>` : rows.map((row) => `
           <section class="task-row">
             <div class="task-row-head"><strong>${escapeHtml(row.name)}</strong><span>${escapeHtml(row.engine)}</span><small>${escapeHtml(row.description)}</small></div>
             <div class="task-row-tiles">
@@ -238,6 +247,31 @@ export function initTaskBoard(options: {
             options.onLoaded?.();
         }
     });
+
+    const search = createSearchField({
+        mode: "tasks",
+        store: "mujocoweb-task-searches",
+        tip: "AI search: describe in your own words which tasks you want to see, in any language. For example “everything with test tubes” or “tasks I can train that need no camera”.",
+        filtered: () => hits !== null,
+        clear: () => { hits = null; render(); },
+        search: async (_query, context) => {
+            // Only lasting facts: a changed record would ask Claude again instead of using the last answer.
+            const all = boardRows().flatMap((row) => row.tiles.map((tile) => {
+                const info = tile.engine === "isaaclab" ? isaacTask(tile.task) : undefined;
+                return {key: keyOf(tile), record: {
+                    task: tile.task, title: tile.title, full_name: info?.name, description: tile.detail, environment: row.name, environment_description: row.description || undefined,
+                    engine: row.engine, tags: tile.tags, variant_of: tile.basedOn,
+                    can_be_trained_here: info ? info.trainable : tile.task === "relocate",
+                    loading_seconds: tile.estimateSec}};
+            }));
+            const result = await context.ask(all.map((item) => item.record));
+            if (!context.current()) return [];
+            hits = new Set(result.matches.map((n) => all[n].key));
+            render();
+            return [`${hits.size} of ${all.length} tasks`, result.note];
+        },
+    });
+    searchEl.append(search.form, search.pins, search.status);
 
     render();
     onIsaacTasks(() => { if (!loading) render(); });

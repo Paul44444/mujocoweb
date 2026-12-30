@@ -8,6 +8,7 @@ import { familyOf, initCheckpointTree, rootOf, type TreeCheckpoint, type TreeRun
 import { icon } from "./icons";
 import { isaacTasks, onIsaacTasks } from "./isaactasks";
 import type { Ahead, CloudAdapter, CloudJob, CloudSession, Imitation } from "./cloud";
+import { createSearchField, searchTime } from "./searchfield";
 import { expected, learnDuration, waitMeter, type Wait } from "./waitmeter";
 
 type Metric = { iteration: number; reward_mean: number; vf_error_after?: number };
@@ -217,36 +218,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     const runList = el("div", "tp-runs");
     runList.setAttribute("role", "group");
     runList.setAttribute("aria-label", "Training runs");
-    // AI search: Claude picks the runs that fit a request in plain words.
-    const searchForm = el("form", "tp-search");
-    searchForm.setAttribute("role", "search");
-    const searchButton = el("button", "tp-search-go");
-    searchButton.type = "submit";
-    searchButton.innerHTML = icon("search");
-    searchButton.dataset.tip = "AI search: describe in your own words which runs you want to see, in any language. For example “only cart-pole runs from today and yesterday” or “the three best runs on RunPod”.";
-    searchButton.setAttribute("aria-label", "Search runs with AI");
-    const searchInput = el("input");
-    searchInput.type = "text";
-    searchInput.maxLength = 1000;
-    searchInput.placeholder = "AI search …";
-    searchInput.setAttribute("aria-label", "AI search: describe which runs to show");
-    const searchClear = el("button", "tp-search-clear", "✕");
-    searchClear.type = "button";
-    searchClear.hidden = true;
-    searchClear.dataset.tip = "Show all runs again";
-    searchClear.setAttribute("aria-label", "Clear the search");
-    const searchPin = el("button", "tp-search-pin");
-    searchPin.type = "button";
-    searchPin.innerHTML = icon("pin");
-    searchForm.append(searchButton, searchInput, searchPin, searchClear);
-    // Searches kept as buttons (in this browser), so they need not be typed again.
-    const pinBar = el("div", "tp-pins");
-    pinBar.setAttribute("role", "group");
-    pinBar.setAttribute("aria-label", "Saved searches");
-    const searchStatus = el("div", "tp-search-status");
-    searchStatus.setAttribute("aria-live", "polite");
-    const runColumn = el("div", "tp-side");
-    runColumn.append(searchForm, searchStatus, runList);
+    const runColumn = el("div", "tp-side"); // the search field above the list is added below
     const chartWrap = el("div", "tp-chart");
     const chart = svg("svg", { viewBox: "0 0 760 292", role: "img" });
     let chartWidth = 760;
@@ -296,7 +268,7 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     }
     const facts = el("div", "tp-facts");
     chartWrap.append(zoomBar, chart, tooltip, empty, legend, facts);
-    body.append(runColumn, pinBar, chartWrap);
+    body.append(runColumn, chartWrap); // the saved searches come in between
 
     const tableBox = el("details", "tp-table");
     tableBox.append(el("summary", "", "Checkpoints as a table"));
@@ -348,15 +320,6 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     let metric: "reward" | "loss" | "imitation" = "reward";
     let filter = "";
     let hits: Set<string> | null = null; // result of the AI search; null = no search
-    let searchRound = 0;
-    let activeQuery = ""; // the search that is running or shown
-    let pinned: string[] = [];
-    try {
-        const stored: unknown = JSON.parse(localStorage.getItem(PINS_KEY) ?? "[]");
-        if (Array.isArray(stored)) pinned = stored.filter((item): item is string => typeof item === "string");
-    } catch { /* no saved searches */ }
-    // The same search over unchanged runs is answered at once, so switching between buttons is free.
-    const answers = new Map<string, { at: number; runs: string; matches: number[]; note?: string }>();
     const found = new Map<string, Series>(); // older local runs a search brought up
     let initialised = false;
     let lastActiveKey: string | null = null;
@@ -738,74 +701,24 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
     function showRun(key: string, task: string): void {
         if (hits) { hits.add(key); if (filter && filter !== task) filter = ""; } else filter = task;
     }
-    function setPinned(query: string, keep: boolean): void {
-        pinned = keep ? [...pinned.filter((item) => item !== query), query] : pinned.filter((item) => item !== query);
-        try { localStorage.setItem(PINS_KEY, JSON.stringify(pinned)); } catch { /* kept until the page is closed */ }
-        renderPins();
-    }
-    function renderPins(): void {
-        const typed = searchInput.value.trim();
-        const isPinned = pinned.includes(typed);
-        searchPin.hidden = !typed;
-        searchPin.classList.toggle("active", isPinned);
-        searchPin.setAttribute("aria-pressed", String(isPinned));
-        searchPin.dataset.tip = isPinned ? "Remove the button for this search" : "Keep this search as a button";
-        searchPin.setAttribute("aria-label", searchPin.dataset.tip);
-        searchClear.hidden = !typed && !activeQuery;
-        pinBar.hidden = !pinned.length;
-        body.classList.toggle("with-pins", pinned.length > 0);
-        pinBar.replaceChildren(el("div", "tp-pins-title", "Saved searches"), ...pinned.map((query) => {
-            const chip = el("div", `tp-pin${query === activeQuery ? " active" : ""}`);
-            const run = el("button", "tp-pin-run");
-            run.type = "button";
-            run.innerHTML = icon("pin");
-            run.append(el("span", "", query));
-            run.setAttribute("aria-pressed", String(query === activeQuery));
-            // The tooltip would cover the next button, so it only appears when the text is cut off.
-            const showCut = () => {
-                const text = run.lastElementChild!;
-                if (text.scrollHeight > text.clientHeight + 1) run.dataset.tip = query; else delete run.dataset.tip;
-            };
-            run.addEventListener("pointerover", showCut);
-            run.addEventListener("focusin", showCut);
-            run.addEventListener("click", () => {
-                if (query === activeQuery) { clearSearch(); return; }
-                searchInput.value = query;
-                void searchRuns(query);
-            });
-            const remove = el("button", "tp-pin-remove", "✕");
-            remove.type = "button";
-            remove.dataset.tip = "Remove this button";
-            remove.setAttribute("aria-label", `Remove the saved search “${query}”`);
-            remove.addEventListener("click", () => setPinned(query, false));
-            chip.append(run, remove);
-            return chip;
-        }));
-    }
-    function clearSearch(): void {
-        searchRound += 1;
-        activeQuery = "";
-        hits = null;
-        searchInput.value = "";
-        searchStatus.replaceChildren();
-        renderPins();
-        for (const key of found.keys()) if (!checked.has(key)) found.delete(key);
-        render();
-    }
-    async function searchRuns(query: string): Promise<void> {
-        const round = ++searchRound;
-        const since = Date.now();
-        activeQuery = query;
-        renderPins();
-        const wait = (count: number | null) => searchStatus.replaceChildren(waitMeter({ title: "AI search",
-            reason: count === null ? "Collecting all runs, including the older ones." : `Claude Opus is going through ${count} runs.`,
-            since, seconds: expected("search:runs", 6) }));
-        wait(null);
-        try {
+    // AI search: Claude picks the runs that fit a request in plain words.
+    const search = createSearchField({
+        mode: "runs",
+        store: PINS_KEY,
+        tip: "AI search: describe in your own words which runs you want to see, in any language. For example “only cart-pole runs from today and yesterday” or “the three best runs on RunPod”.",
+        filtered: () => hits !== null,
+        onPins: (count) => body.classList.toggle("with-pins", count > 0),
+        clear: () => {
+            hits = null;
+            for (const key of found.keys()) if (!checked.has(key)) found.delete(key);
+            render();
+        },
+        search: async (_query, context) => {
+            context.wait("Collecting all runs, including the older ones.");
             let offline = false;
             const index = await deps.request<{ runs: IndexedRun[] }>("/runs/index").then((result) => result.runs, () => { offline = true; return null; });
-            if (round !== searchRound) return;
-            const time = (ms: number | null) => ms ? new Date(ms).toLocaleString("en-GB", { weekday: "short", year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : undefined;
+            if (!context.current()) return [];
+            const time = (ms: number | null) => (ms ? searchTime(ms) : undefined);
             const minutes = (from: number | null, to: number | null) => from && to ? Math.round((to - from) / 6000) / 10 : undefined;
             const newestFirst = [
                 ...(index ?? []).map((run) => {
@@ -822,53 +735,23 @@ export function initTrainingProgress(deps: TrainingProgressDeps): { element: HTM
                     parallel_envs: job.numEnvs, last_reward: job.reward ?? undefined, cost_dollars: Math.round(job.cost * 1000) / 1000 } })),
             ].sort((a, b) => b.at - a.at);
             if (!newestFirst.length) throw new Error(offline ? "The home PC cannot be reached and there are no RunPod runs to search." : "There are no runs to search yet.");
-            const records = newestFirst.map((item) => item.record), runs = JSON.stringify(records);
-            let result = answers.get(query);
-            const fresh = !result || result.runs !== runs || Date.now() - result.at > 10 * 60 * 1000 || new Date(result.at).getDate() !== new Date().getDate();
-            if (!result || fresh) {
-                wait(newestFirst.length);
-                const response = await fetch("/api/assistant/chat", { method: "POST", headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ mode: "runs", query, now: time(Date.now()), runs: records }) });
-                const answer = await response.json().catch(() => ({})) as { matches?: number[]; note?: string; detail?: string };
-                if (!response.ok || !answer.matches) throw new Error(answer.detail ?? `The AI search failed (${response.status}).`);
-                result = { at: Date.now(), runs, matches: answer.matches, note: answer.note };
-                answers.set(query, result);
-            }
-            if (round !== searchRound) return;
+            const result = await context.ask(newestFirst.map((item) => item.record));
+            if (!context.current()) return [];
             const keys = result.matches.map((n) => newestFirst[n].key);
             // Runs too old for the normal list are fetched with their curves.
             const have = new Set(allSeries().map((item) => item.key));
             await Promise.allSettled(keys.filter((key) => !have.has(key)).map(async (key) => {
                 found.set(key, localSeries(await deps.request<LocalRun>(`/runs/${encodeURIComponent(key.slice("local:".length))}`)));
             }));
-            if (round !== searchRound) return;
-            if (fresh) learnDuration("search:runs", (Date.now() - since) / 1000);
+            if (!context.current()) return [];
             hits = new Set(keys);
             filter = "";
-            searchStatus.replaceChildren(el("strong", "", `${keys.length} of ${newestFirst.length} runs`), el("span", "", result.note ?? ""));
-            if (offline) searchStatus.append(el("span", "", "The home PC cannot be reached, so only RunPod runs were searched."));
             render();
-        } catch (error) {
-            if (round !== searchRound) return;
-            // The list still shows what it showed before; the button can be clicked again.
-            activeQuery = "";
-            renderPins();
-            searchStatus.replaceChildren(el("span", "tp-search-error", error instanceof Error ? error.message : "The AI search failed."));
-        }
-    }
-    searchForm.addEventListener("submit", (event) => {
-        event.preventDefault();
-        const query = searchInput.value.trim();
-        if (query) void searchRuns(query); else if (hits) clearSearch(); else searchInput.focus();
+            return [`${keys.length} of ${newestFirst.length} runs`, result.note, offline ? "The home PC cannot be reached, so only RunPod runs were searched." : ""];
+        },
     });
-    searchInput.addEventListener("input", renderPins);
-    searchPin.addEventListener("click", () => {
-        const query = searchInput.value.trim();
-        if (query) setPinned(query, !pinned.includes(query));
-    });
-    renderPins();
-    searchClear.addEventListener("click", () => { clearSearch(); searchInput.focus(); });
-    searchInput.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); clearSearch(); } });
+    runColumn.append(search.form, search.status, runList);
+    runColumn.after(search.pins);
 
     function valueOf(point: Point): number | null {
         return metric === "loss" ? point.loss : point.reward;
